@@ -238,6 +238,30 @@ bool CheckQWTensorShapes(gert::TilingContext* context, int64_t tokens, bool dens
     return true;
 }
 
+static uint32_t ChooseQBlockDim(uint32_t taskBlocks, uint64_t coreNum, bool dense, uint32_t tokens)
+{
+    const uint32_t cores = static_cast<uint32_t>(coreNum);
+    const uint32_t taskCoreNum = std::min<uint32_t>(taskBlocks, cores);
+    if (dense && tokens <= BEST_BASE_M) {
+        return cores;
+    }
+    if (taskBlocks <= cores || taskBlocks % taskCoreNum == 0) {
+        return taskCoreNum;
+    }
+    // Only the 129..384 band has a 32-task / 24-core partial wave. Pick the
+    // largest smaller AIC width that divides all Q tasks; larger T already
+    // benefits from the 24-core fusion pipeline.
+    if (tokens > 384U) {
+        return taskCoreNum;
+    }
+    for (uint32_t width = taskCoreNum; width >= 16U; --width) {
+        if (taskBlocks % width == 0) {
+            return width;
+        }
+    }
+    return taskCoreNum;
+}
+
 ge::graphStatus TilingForQW(gert::TilingContext* context)
 {
     OP_CHECK_NULL_WITH_CONTEXT(context, context);
@@ -294,11 +318,8 @@ ge::graphStatus TilingForQW(gert::TilingContext* context)
     data.set_wScale(*wScale);
     const uint32_t taskBlocks =
         ((tokens + BEST_BASE_M - 1) / BEST_BASE_M) * ((Q_ELEMS + BEST_BASE_N - 1) / BEST_BASE_N);
-    const uint32_t taskCoreNum = std::min<uint32_t>(taskBlocks, static_cast<uint32_t>(coreNum));
-    // P0 dense-only: extra launch cores serve DQ/post on small dense shapes.
-    // The 16 Q tiles retain their core-0..15 mapping; W keeps its original width.
-    const uint32_t blockDim =
-        dense && tokens <= BEST_BASE_M ? static_cast<uint32_t>(coreNum) : taskCoreNum;
+    const uint32_t blockDim = ChooseQBlockDim(taskBlocks, coreNum, dense, tokens);
+    const uint32_t wCoreNum = std::min(blockDim, taskBlocks);
     data.set_coreNum(blockDim);
 
     uint32_t rmMax = 0;
@@ -322,7 +343,7 @@ ge::graphStatus TilingForQW(gert::TilingContext* context)
     data.set_denseLayout(dense ? 1 : 0);
     OP_CHECK_IF(!GenerateQTiling(data, dense), OP_LOGE(context->GetNodeName(), "failed to generate Q cube tiling"),
                 return ge::GRAPH_FAILED);
-    OP_CHECK_IF(!GenerateWTiling(data, taskCoreNum), OP_LOGE(context->GetNodeName(), "failed to generate W cube tiling"),
+    OP_CHECK_IF(!GenerateWTiling(data, wCoreNum), OP_LOGE(context->GetNodeName(), "failed to generate W cube tiling"),
                 return ge::GRAPH_FAILED);
 
     context->SetBlockDim(blockDim);
