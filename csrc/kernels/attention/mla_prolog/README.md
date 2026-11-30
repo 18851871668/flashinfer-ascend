@@ -58,8 +58,7 @@ mla_prolog(x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
            eps, q_head_num):
     T = x.shape[0]
     qr = bf16(RMSNorm(x @ w_qa^T, norm_weight_qa, eps))
-    s  = max(|qr|, dim=-1) / 127
-    q8 = int8(round(qr / s))                 # s=0 -> q8=0
+    q8, s = quant_int8(qr)
     q  = (q8 @ w_qb) * s * w_qb_scale
     q  = bf16(partial_rope(reshape(q, [T, q_head_num, 512]),
                            rope_cos, rope_sin))
@@ -68,13 +67,6 @@ mla_prolog(x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
     for t in 0..T-1:
         kv_cache[cache_index[t].page, cache_index[t].row] = kv[t]
     return q, qr
-
-RMSNorm(h, w, eps) = h / sqrt(mean(h^2, -1) + eps) * w
-
-partial_rope(x, cos, sin):  # last 64 of 512, pair (2i, 2i+1)
-    e, o = x[..., 448+2i], x[..., 449+2i]
-    x[..., 448+2i] = e*cos[...,2i] - o*sin[...,2i]
-    x[..., 449+2i] = e*sin[...,2i] + o*cos[...,2i]
 ```
 
 ## 参数说明
