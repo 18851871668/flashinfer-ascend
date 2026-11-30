@@ -50,19 +50,19 @@ q, qr = mla_prolog(
 
 ## 功能说明
 
-伪代码（`bf16()` 表示该步按 BF16 物化）：
+伪代码（`.to(bf16)` 表示该步按 BF16 物化）：
 
 ```text
 mla_prolog(x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
            rope_sin, rope_cos, cache_index, kv_cache, w_qb_scale,
            eps, q_head_num):
     T = x.shape[0]
-    qr = bf16(RMSNorm(x @ w_qa^T, norm_weight_qa, eps))
+    qr = RMSNorm(x @ w_qa^T, norm_weight_qa, eps).to(bf16)
     q8, s = quant_int8(qr)
     q  = (q8 @ w_qb) * s * w_qb_scale
-    q  = bf16(partial_rope(reshape(q, [T, q_head_num, 512]),
-                           rope_cos, rope_sin))
-    kv = bf16(RMSNorm(x @ w_kv^T, norm_weight_kv, eps))
+    q  = partial_rope(reshape(q, [T, q_head_num, 512]),
+                      rope_cos, rope_sin).to(bf16)
+    kv = RMSNorm(x @ w_kv^T, norm_weight_kv, eps).to(bf16)
     kv = partial_rope(kv, rope_cos, rope_sin)
     for t in 0..T-1:
         kv_cache[cache_index[t].page, cache_index[t].row] = kv[t]
