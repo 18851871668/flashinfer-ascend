@@ -147,7 +147,9 @@ private:
     GM_ADDR yAddr = nullptr;
     GM_ADDR wOutAddr = nullptr;
     // define the que
-    AscendC::TQue<AscendC::TPosition::VECIN, 1> vecInQueue;
+    // vecInQueue must be two-deep: QWPost keeps one token's combined
+    // qb/rope/wb buffer enqueued while the next token's MTE2 load is in flight.
+    AscendC::TQue<AscendC::TPosition::VECIN, 2> vecInQueue;
     AscendC::TQue<AscendC::TPosition::VECOUT, 1> vecOutQueue;
     AscendC::TQue<AscendC::TPosition::VECIN, 1> scaleInQueue;
     AscendC::TQue<AscendC::TPosition::VECIN, 1> perTokenScaleInQueue;

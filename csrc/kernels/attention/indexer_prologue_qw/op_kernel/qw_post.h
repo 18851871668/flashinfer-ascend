@@ -116,7 +116,7 @@ struct PostBuffer {
 class QWPost {
 public:
     __aicore__ inline void Init(GM_ADDR qb, GM_ADDR wb, GM_ADDR ropeSin, GM_ADDR ropeCos, GM_ADDR q8, GM_ADDR qs,
-                                GM_ADDR w16, TQue<TPosition::VECIN, 1>* vecIn, TQue<TPosition::VECOUT, 1>* vecOut,
+                                GM_ADDR w16, TQue<TPosition::VECIN, 2>* vecIn, TQue<TPosition::VECOUT, 1>* vecOut,
                                 TQue<TPosition::VECIN, 1>* scaleIn, TQue<TPosition::VECIN, 2>* perTokenScaleIn,
                                 TQue<TPosition::VECOUT, 1>* qsOut, TQue<TPosition::VECOUT, 2>* wOut,
                                 TBuf<TPosition::VECCALC>* tmp, int32_t totalTokensIn, int32_t firstRowIn,
@@ -163,14 +163,24 @@ public:
 
         BuildTables();
         Duplicate(c127(), 127.0f, 32);
-        PipeBarrier<PIPE_ALL>();
+        PipeBarrier<PIPE_V>(); // c127/tables are consumed by V ops only
     }
 
     __aicore__ inline void Process()
     {
         // scalar-review: batch-control; token task loop, ComputeToken math is batched vector
-        for (int32_t tok = firstRow; tok < totalTokens; tok += totalVec) {
+        // One-token lookahead: the next token's qb/rope/wb MTE2 loads are
+        // issued before the current token's vector work, so the load latency
+        // overlaps ComputeToken instead of blocking CopyInToken.
+        int32_t tok = firstRow;
+        if (tok < totalTokens) {
             CopyInToken(tok);
+        }
+        for (; tok < totalTokens; tok += totalVec) {
+            const int32_t next = tok + totalVec;
+            if (next < totalTokens) {
+                CopyInToken(next);
+            }
             ComputeToken();
             CopyOutToken(tok);
         }
@@ -208,13 +218,15 @@ private:
         return bufMisc.Get<float>()[160]; // [32]
     }
 
-    __aicore__ inline void CopyAddRows(LocalTensor<int32_t> dst, LocalTensor<int32_t> src, int32_t rowOffset,
-                                       int32_t count)
+    // Single vector Adds writes dst = src + rowOffset directly (no UB-to-UB
+    // DataCopy round-trip). dst and src regions never overlap for the doubling
+    // schedules below, and the V pipe keeps same-pipe read-after-write order;
+    // the cheap PIPE_V fence only guards against cross-subpipe reordering.
+    __aicore__ inline void AddRows(LocalTensor<int32_t> dst, LocalTensor<int32_t> src, int32_t rowOffset,
+                                   int32_t count)
     {
-        DataCopy(dst, src, count);
-        PipeBarrier<PIPE_ALL>();
-        Adds(dst, dst, rowOffset, count);
-        PipeBarrier<PIPE_ALL>();
+        Adds(dst, src, rowOffset, count);
+        PipeBarrier<PIPE_V>();
     }
 
     // seed + doubling helper: replicate a row0 block of `blk` int32 values
@@ -222,10 +234,10 @@ private:
     __aicore__ inline void ReplicateRows(LocalTensor<int32_t> t, int32_t blk, int32_t total, int32_t rowStep)
     {
         int32_t filled = blk;
-        // scalar-review: index-init; one-shot table doubling loop (<=5 iters, vector Copy/Adds body)
+        // scalar-review: index-init; one-shot table doubling loop (<=5 iters, vector Adds body)
         while (filled < total) {
             int32_t grow = MinI32(filled, total - filled);
-            CopyAddRows(t[filled], t, rowStep * (filled / blk), grow);
+            AddRows(t[filled], t, rowStep * (filled / blk), grow);
             filled += grow;
         }
     }
@@ -243,37 +255,23 @@ private:
         LocalTensor<int32_t> tlOff = tab[4096]; // [2048] bf16 tail interleave-in
         LocalTensor<int32_t> itH = tab[6144];   // [4096] half interleave-out
 
+        // All five row-0 seeds are scalar-pipe writes to disjoint table
+        // regions; one S->V fence covers them, then every expansion is pure V.
         // evOff row0 = 4*(64 + 2j) = 256 + 8j; rows: +512B (128 f32 per row)
         // scalar-review: index-init; one-shot evOff row-0 seed, then vector doubling
         for (int32_t i = 0; i < 8; ++i) {
             evOff.SetValue(i, 256 + 8 * i);
         }
-        PipeBarrier<PIPE_ALL>();
-        CopyAddRows(evOff[8], evOff, 64, 8);
-        CopyAddRows(evOff[16], evOff, 128, 16);
-        ReplicateRows(evOff, 32, 1024, 512);
-
         // repE: pure repetition of row0 = 8j (sin/cos even lanes), +0/row
         // scalar-review: index-init; one-shot repE row-0 seed, then vector doubling
         for (int32_t i = 0; i < 8; ++i) {
             repE.SetValue(i, 8 * i);
         }
-        PipeBarrier<PIPE_ALL>();
-        CopyAddRows(repE[8], repE, 64, 8);
-        CopyAddRows(repE[16], repE, 128, 16);
-        ReplicateRows(repE, 32, 1024, 0);
-
         // hdOff row0 = 4j (head lanes j=0..63); rows: +512B
         // scalar-review: index-init; one-shot hdOff head-ramp seed, then vector doubling
         for (int32_t i = 0; i < 8; ++i) {
             hdOff.SetValue(i, 4 * i);
         }
-        PipeBarrier<PIPE_ALL>();
-        CopyAddRows(hdOff[8], hdOff, 32, 8);
-        CopyAddRows(hdOff[16], hdOff, 64, 16);
-        CopyAddRows(hdOff[32], hdOff, 128, 32);
-        ReplicateRows(hdOff, 64, 2048, 512);
-
         // tlOff (bf16 domain, 2-aligned): rotBf = [oe(1024) | oo(1024)] elems
         //   j' even -> elem 32h + j'/2  -> byte 64h + j'
         //   j' odd  -> elem 1024+32h+(j'-1)/2 -> byte 2048 + 64h + j' - 1
@@ -286,12 +284,6 @@ private:
         for (int32_t i = 0; i < 8; ++i) {
             tlOff.SetValue(i, seed[i]);
         }
-        PipeBarrier<PIPE_ALL>();
-        CopyAddRows(tlOff[8], tlOff, 8, 8);
-        CopyAddRows(tlOff[16], tlOff, 16, 16);
-        CopyAddRows(tlOff[32], tlOff, 32, 32);
-        ReplicateRows(tlOff, 64, 2048, 64);
-
         // itH (half domain): src = q16 [qh(2048) | qt(2048)]
         //   out[h*128+j] = qh[h*64+j] (j<64)  -> byte 2*(64h + j)
         //                = qt[h*64+j-64]      -> byte 4096 + 2*(64h + j - 64)
@@ -300,21 +292,47 @@ private:
         for (int32_t i = 0; i < 8; ++i) {
             itH.SetValue(i, 2 * i);
         }
-        PipeBarrier<PIPE_ALL>();
-        CopyAddRows(itH[8], itH, 16, 8);
-        CopyAddRows(itH[16], itH, 32, 16);
-        CopyAddRows(itH[32], itH, 64, 32);
-        CopyAddRows(itH[64], itH, 4096, 64);
+        PipeBarrier<PIPE_ALL>(); // single S->V fence for all five row-0 seeds
+        AddRows(evOff[8], evOff, 64, 8);
+        AddRows(evOff[16], evOff, 128, 16);
+        ReplicateRows(evOff, 32, 1024, 512);
+
+        AddRows(repE[8], repE, 64, 8);
+        AddRows(repE[16], repE, 128, 16);
+        ReplicateRows(repE, 32, 1024, 0);
+
+        AddRows(hdOff[8], hdOff, 32, 8);
+        AddRows(hdOff[16], hdOff, 64, 16);
+        AddRows(hdOff[32], hdOff, 128, 32);
+        ReplicateRows(hdOff, 64, 2048, 512);
+
+        AddRows(tlOff[8], tlOff, 8, 8);
+        AddRows(tlOff[16], tlOff, 16, 16);
+        AddRows(tlOff[32], tlOff, 32, 32);
+        ReplicateRows(tlOff, 64, 2048, 64);
+
+        AddRows(itH[8], itH, 16, 8);
+        AddRows(itH[16], itH, 32, 16);
+        AddRows(itH[32], itH, 64, 32);
+        AddRows(itH[64], itH, 4096, 64);
         ReplicateRows(itH, 128, 4096, 128);
     }
+
+    // One 24KB VECIN slot carries the complete token input row set:
+    // qb [0,8192B) | sin [8192,8448B) | cos [8448,8704B) | wb [8704,8768B).
+    // A single AllocTensor/EnQue and DeQue therefore provides the MTE2->V
+    // hand-off for qb, rope and wb with one queue event per token.
+    static constexpr int32_t QB_FLOATS = TOKEN_ELEMS / 2;          // 4096 bf16 = 2048 f32
+    static constexpr int32_t WB_BF16_INDEX = (QB_FLOATS + 2 * ROPE_DIM) * 2; // 4352
 
     __aicore__ inline void CopyInToken(int32_t tok)
     {
         const int64_t t = static_cast<int64_t>(tok);
-        LocalTensor<bfloat16_t> qbLocal = inQueQb.AllocTensor<bfloat16_t>();
-        LocalTensor<float> sinLocal = bufTailF.Get<float>();
-        LocalTensor<float> cosLocal = bufQf.Get<float>();
-        LocalTensor<bfloat16_t> wbLocal = inQueWb.AllocTensor<bfloat16_t>();
+        LocalTensor<bfloat16_t> tokBuf = inQueQb.AllocTensor<bfloat16_t>();
+        LocalTensor<bfloat16_t> qbLocal = tokBuf;
+        LocalTensor<float> sinLocal = tokBuf.ReinterpretCast<float>()[QB_FLOATS];
+        LocalTensor<float> cosLocal = sinLocal[ROPE_DIM];
+        LocalTensor<bfloat16_t> wbLocal = tokBuf[WB_BF16_INDEX];
         DataCopyExtParams cpQb{1, static_cast<uint32_t>(TOKEN_ELEMS * sizeof(bfloat16_t)), 0, 0, 0};
         DataCopyPadExtParams<bfloat16_t> padBf{false, 0, 0, 0};
         DataCopyPad(qbLocal, qbGm[t * TOKEN_ELEMS], cpQb, padBf);
@@ -324,20 +342,17 @@ private:
         DataCopyPad(cosLocal, cosGm[t * ROPE_DIM], cpRope, padF);
         DataCopyExtParams cpW{1, static_cast<uint32_t>(N_HEADS * sizeof(bfloat16_t)), 0, 0, 0};
         DataCopyPad(wbLocal, wbGm[t * N_HEADS], cpW, padBf);
-        inQueWb.EnQue(wbLocal);
-        inQueQb.EnQue(qbLocal);
-        const int32_t ropeEvent = GetTPipePtr()->FetchEventID(HardEvent::MTE2_V);
-        SetFlag<HardEvent::MTE2_V>(ropeEvent);
-        WaitFlag<HardEvent::MTE2_V>(ropeEvent);
+        inQueQb.EnQue(tokBuf);
     }
 
     __aicore__ inline void ComputeToken()
     {
         PipeBarrier<PIPE_V>();
-        LocalTensor<bfloat16_t> qbLocal = inQueQb.DeQue<bfloat16_t>();
-        LocalTensor<float> sinLocal = bufTailF.Get<float>();
-        LocalTensor<float> cosLocal = bufQf.Get<float>();
-        LocalTensor<bfloat16_t> wbLocal = inQueWb.DeQue<bfloat16_t>();
+        LocalTensor<bfloat16_t> tokBuf = inQueQb.DeQue<bfloat16_t>();
+        LocalTensor<bfloat16_t> qbLocal = tokBuf;
+        LocalTensor<float> sinLocal = tokBuf.ReinterpretCast<float>()[QB_FLOATS];
+        LocalTensor<float> cosLocal = sinLocal[ROPE_DIM];
+        LocalTensor<bfloat16_t> wbLocal = tokBuf[WB_BF16_INDEX];
 
         LocalTensor<float> s = bufS.Get<float>();   // [4096] x32, then temps
         LocalTensor<float> eo = bufEO.Get<float>(); // [2048]
@@ -451,8 +466,7 @@ private:
         Cast(wLocal, w32(), RoundMode::CAST_NONE, N_HEADS);
         outQueW.EnQue(wLocal);
 
-        inQueQb.FreeTensor(qbLocal);
-        inQueWb.FreeTensor(wbLocal);
+        inQueQb.FreeTensor(tokBuf);
     }
 
     __aicore__ inline void CopyOutToken(int32_t tok)
@@ -480,7 +494,7 @@ private:
     }
 
 private:
-    QueueRef<TQue<TPosition::VECIN, 1>> inQueQb;
+    QueueRef<TQue<TPosition::VECIN, 2>> inQueQb;
     QueueRef<TQue<TPosition::VECIN, 1>> inQueSin;
     QueueRef<TQue<TPosition::VECIN, 1>> inQueCos;
     QueueRef<TQue<TPosition::VECIN, 2>> inQueWb;
