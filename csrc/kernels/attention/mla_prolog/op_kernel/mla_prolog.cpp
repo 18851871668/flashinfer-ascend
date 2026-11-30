@@ -58,7 +58,7 @@ CATLASS_DEVICE void MlaPrologDevice(
         GemmCoord(t, Dsv41::kQa, Dsv41::kHidden),
         GemmCoord(t, Dsv41::kKv, Dsv41::kHidden),
         x, wQa, wKv, qa, kv,
-        tilingData->projectionSplits, tilingData->narrowM};
+        tilingData->projectionSplits, tilingData->narrowM, tilingData->weightNz};
     // rmsNormEps travels in the host tiling payload: the CANN op-package
     // kernel ABI forwards only Tensor arguments plus workspace/tiling, so the
     // OpDef attribute is parsed by host tiling and read here.
@@ -109,7 +109,7 @@ extern "C" __global__ __aicore__ void fi_mla_prolog(
     }
     AscendC::SetSysWorkspace(workspace);
     auto *data = reinterpret_cast<__gm__ MlaPrologTilingData *>(tiling);
-    if (data->version != 5 || data->t < 1 || data->t > Dsv41::kMaxT ||
+    if (data->version != 6 || data->t < 1 || data->t > Dsv41::kMaxT ||
         data->aicNum == 0 || data->hardwareSyncAddr == 0 ||
         data->headNum < Dsv41::kMinHeads || data->headNum > Dsv41::kMaxHeads ||
         !(data->rmsNormEps > 0.0F)) {

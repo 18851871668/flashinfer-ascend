@@ -4,6 +4,7 @@ from flashinfer.operators.attention.mla_prolog.operator import (
     FUSION_OPS,
     HEAD_DIM,
     MAX_HEAD_NUM,
+    MAX_T,
     MIN_HEAD_NUM,
     QUANTIZATION,
 )
@@ -28,7 +29,7 @@ KERNELS = (
             dtypes=("bfloat16", "int8", "float32", "int32"),
             physical_layouts=("ND", "NZ"),
             shape_ranges=(
-                *(ShapeRange("T", tensor_index, 0, 1, 4096)
+                *(ShapeRange("T", tensor_index, 0, 1, MAX_T)
                   for tensor_index in (0, 6, 7, 8, 11, 12)),
                 # Local Q head count for TP sharding.
                 ShapeRange("q_head_num", 11, 1, MIN_HEAD_NUM, MAX_HEAD_NUM),

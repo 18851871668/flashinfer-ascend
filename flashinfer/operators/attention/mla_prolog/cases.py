@@ -169,7 +169,7 @@ def golden(torch, x, w_qa, norm_weight_qa, w_qb_nz, w_qb_scale, w_kv,
     w_qb = unpack_weight_nz(torch, w_qb_nz.detach().to("cpu"), Q_LORA, q_out)
     t = x.shape[0]
     if t < MIN_T or t > MAX_T:
-        raise ValueError("T must be in [1, 4096]")
+        raise ValueError(f"T must be in [1, {MAX_T}]")
 
     q_output = torch.empty(
         (t, int(q_head_num), HEAD_DIM), dtype=torch.float32)
@@ -201,13 +201,15 @@ def sentinel_row(torch):
 
 
 def sample(torch, torch_npu, *, t=1, rms_norm_eps=1.0e-6,
-           q_head_num=DEFAULT_HEAD_NUM):
+           q_head_num=DEFAULT_HEAD_NUM, weight_layout="nd"):
     """Deterministic A3 input. The dense cache is allocated on the NPU.
 
     ``q_head_num`` selects the local head count; ``w_qb``/``w_qb_scale`` are
     generated at ``q_head_num*512`` output channels. ``H=64`` reproduces the
     frozen pre-sharding inputs bit for bit. ``w_qb_scale`` is passed as a
     keyword because the public facade exposes it as keyword-only.
+    ``weight_layout="nz"`` keeps the logical [N, K] shape of ``w_qa``/``w_kv``
+    but stores them as FRACTAL_NZ; ``"nd"`` is the default path.
     """
     rng = torch.Generator().manual_seed(20261117 + int(t))
     dtype = torch.bfloat16
@@ -239,9 +241,17 @@ def sample(torch, torch_npu, *, t=1, rms_norm_eps=1.0e-6,
     cache = torch.zeros(
         (CACHE_PAGES, CACHE_ROWS, KV_LORA), dtype=dtype, device=x_device.device)
     cache[SENTINEL_PAGE, SENTINEL_ROW].copy_(sentinel_row(torch).to(cache.device))
+
+    def projection_weight(tensor):
+        device = tensor.npu()
+        return torch_npu.npu_format_cast(device, 29) if weight_layout == "nz" else device
+
     args = (
-        x_device, nd(w_qa), torch_npu.npu_format_cast(w_qb.npu(), 29),
-        nd(w_kv), nd(norm_weight_qa), nd(norm_weight_kv),
+        x_device,
+        projection_weight(w_qa),
+        torch_npu.npu_format_cast(w_qb.npu(), 29),
+        projection_weight(w_kv),
+        nd(norm_weight_qa), nd(norm_weight_kv),
         nd(rope_sin), nd(rope_cos), nd(cache_index), cache,
     )
     q_output, qr, _ = golden(
@@ -279,6 +289,11 @@ CASE_PARAMETERS = (
     dict(t=96, q_head_num=31),
     dict(t=96, q_head_num=32),
     dict(t=96, q_head_num=63),
+    # Optional pre-packed FRACTAL_NZ projection weights: same math and the
+    # same golden, only the B-tile copy differs.
+    dict(t=1, weight_layout="nz"),
+    dict(t=96, weight_layout="nz"),
+    dict(t=193, weight_layout="nz"),
 )
 # BF16 policy v2: matched ratio >= 0.999, atol/rtol = 0.0156, max_abs <= 1.0.
 # torch.testing.assert_close consumes the (atol, rtol) pair per output; the

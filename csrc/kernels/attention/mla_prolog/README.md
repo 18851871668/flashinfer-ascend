@@ -32,12 +32,18 @@ q, qr = mla_prolog(
 
 ## 形状与约束
 
-- `x` 必须是 2 维 `[T, 5120]`、BF16、ND、contiguous；`T ∈ [1, 4096]`。
+- `x` 必须是 2 维 `[T, 5120]`、BF16、ND、contiguous；`T ∈ [1, 65536]`。
+  单次调用的 workspace 约按 `21.5 KB/token` 增长（3 份 split partial），
+  `T` 的实际上限由可用 HBM 决定。
 - `rope_sin` / `rope_cos` 的第一维必须等于 `T`，且每行相邻偶奇值相等
   （interleaved RoPE）。
 - `cache_index` 第一维必须等于 `T`，单次调用内 `(page, row)` 必须唯一；
   未寻址的 cache 行保持原值。
 - `kv_cache` 的最后两维固定为 `[128, 512]`，页数固定为 `22594`。
+- `w_qa` / `w_kv` 默认是 ND；也可以保持逻辑形状不变、用
+  `torch_npu.npu_format_cast(w, 29)` 传入 FRACTAL_NZ 存储，此时 L1 的 B 拷贝
+  走 fractal-box 直拷。两个投影权重必须使用同一种布局（同一次调用只走一条投影路径），
+  两种布局数值结果一致。
 - 固定维度：
 
   - `HIDDEN = 5120`
@@ -74,10 +80,10 @@ mla_prolog(x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
 
 | 参数 | 形状 | 数据类型 | 格式 | 说明 |
 | --- | --- | --- | :---: | --- |
-| `x` | `[T, 5120]` | BF16 | ND | token block，`1 ≤ T ≤ 4096` |
-| `w_qa` | `[1280, 5120]` | BF16 | ND | Q-LoRA A 权重 |
+| `x` | `[T, 5120]` | BF16 | ND | token block，`1 ≤ T ≤ 65536` |
+| `w_qa` | `[1280, 5120]` | BF16 | ND / **NZ**（可选） | Q-LoRA A 权重；NZ 为同一逻辑形状的 FRACTAL_NZ 存储 |
 | `w_qb` | `[q_head_num*16, 80, 16, 32]` | INT8 | **NZ** | Q-LoRA B 权重，逻辑形状 `[1280, q_head_num*512]` |
-| `w_kv` | `[512, 5120]` | BF16 | ND | KV 投影权重 |
+| `w_kv` | `[512, 5120]` | BF16 | ND / **NZ**（可选） | KV 投影权重；NZ 为同一逻辑形状的 FRACTAL_NZ 存储 |
 | `norm_weight_qa` | `[1280]` | BF16 | ND | Q 分支 RMSNorm affine weight |
 | `norm_weight_kv` | `[512]` | BF16 | ND | KV 分支 RMSNorm affine weight |
 | `rope_sin` | `[T, 1, 1, 64]` | FP32 | ND | partial RoPE sin |

@@ -26,7 +26,7 @@
 
 namespace optiling {
 namespace {
-constexpr uint32_t kVersion = 5;
+constexpr uint32_t kVersion = 6;
 constexpr size_t kRmsNormEpsAttrIndex = 0;
 constexpr size_t kHeadNumAttrIndex = 1;
 constexpr float kDefaultRmsNormEps = 1.0e-6F;
@@ -49,7 +49,7 @@ constexpr uint32_t kProjectionSplitsMid = 2;
 constexpr uint32_t kSplitProjectionMidMaxT = 128;
 constexpr uint32_t kNarrowProjectionMaxT = 192;
 constexpr uint32_t kWorkspaceStages = 2;
-constexpr uint32_t kMaxT = 4096;
+constexpr uint32_t kMaxT = 65536;
 
 inline uint32_t Align512(uint64_t value)
 {
@@ -79,7 +79,7 @@ ge::graphStatus MlaPrologTiling(gert::TilingContext *context)
     }
     const int64_t t = xShape->GetStorageShape().GetDim(0);
     if (t < 1 || t > kMaxT) {
-        OP_LOGE(context->GetNodeName(), "T must be in [1, 4096]");
+        OP_LOGE(context->GetNodeName(), "T must be in [1, 65536]");
         return ge::GRAPH_FAILED;
     }
 
@@ -111,8 +111,52 @@ ge::graphStatus MlaPrologTiling(gert::TilingContext *context)
     const uint32_t headNum = static_cast<uint32_t>(headNumAttr);
     const uint32_t qbOut = headNum * kHeadDim;
 
-    // w_qb is INT8 FRACTAL_NZ [headNum*16, 80, 16, 32]; w_qb_scale is BF16
-    // [headNum*512]. Mismatched local head counts must fail on the host.
+    // w_qa / w_kv are BF16, either plain ND [N, K] (default) or the same
+    // logical weight stored as FRACTAL_NZ [N/16, K/16, 16, 16] / [N, K] with
+    // NZ storage. Both weights must use the same physical layout: the device
+    // entry instantiates one projection path per call. w_qb is INT8
+    // FRACTAL_NZ [headNum*16, 80, 16, 32]; w_qb_scale is BF16 [headNum*512].
+    const auto wqaFormat = static_cast<ge::Format>(
+        ge::GetPrimaryFormat(context->GetInputDesc(1)->GetStorageFormat()));
+    const auto wkvFormat = static_cast<ge::Format>(
+        ge::GetPrimaryFormat(context->GetInputDesc(3)->GetStorageFormat()));
+    const bool wqaNz = wqaFormat == ge::FORMAT_FRACTAL_NZ;
+    const bool wkvNz = wkvFormat == ge::FORMAT_FRACTAL_NZ;
+    if (wqaNz != wkvNz ||
+        (wqaFormat != ge::FORMAT_ND && !wqaNz) ||
+        (wkvFormat != ge::FORMAT_ND && !wkvNz)) {
+        OP_LOGE(context->GetNodeName(),
+                "w_qa and w_kv must both be ND or both FRACTAL_NZ");
+        return ge::GRAPH_FAILED;
+    }
+    const gert::StorageShape *wqaShape = context->GetInputShape(1);
+    OP_CHECK_NULL_WITH_CONTEXT(context, wqaShape);
+    const auto &wqaDims = wqaShape->GetStorageShape();
+    const bool wqaNdShape = wqaDims.GetDimNum() == 2 &&
+        wqaDims.GetDim(0) == static_cast<int64_t>(kQa) &&
+        wqaDims.GetDim(1) == static_cast<int64_t>(kHidden);
+    const bool wqaNzShape = wqaDims.GetDimNum() == 4 &&
+        wqaDims.GetDim(0) == static_cast<int64_t>(kQa / 16) &&
+        wqaDims.GetDim(1) == static_cast<int64_t>(kHidden / 16) &&
+        wqaDims.GetDim(2) == 16 && wqaDims.GetDim(3) == 16;
+    if (!(wqaNz ? (wqaNdShape || wqaNzShape) : wqaNdShape)) {
+        OP_LOGE(context->GetNodeName(), "w_qa must have shape [1280, 5120] or [80, 320, 16, 16]");
+        return ge::GRAPH_FAILED;
+    }
+    const gert::StorageShape *wkvShape = context->GetInputShape(3);
+    OP_CHECK_NULL_WITH_CONTEXT(context, wkvShape);
+    const auto &wkvDims = wkvShape->GetStorageShape();
+    const bool wkvNdShape = wkvDims.GetDimNum() == 2 &&
+        wkvDims.GetDim(0) == static_cast<int64_t>(kKv) &&
+        wkvDims.GetDim(1) == static_cast<int64_t>(kHidden);
+    const bool wkvNzShape = wkvDims.GetDimNum() == 4 &&
+        wkvDims.GetDim(0) == static_cast<int64_t>(kKv / 16) &&
+        wkvDims.GetDim(1) == static_cast<int64_t>(kHidden / 16) &&
+        wkvDims.GetDim(2) == 16 && wkvDims.GetDim(3) == 16;
+    if (!(wkvNz ? (wkvNdShape || wkvNzShape) : wkvNdShape)) {
+        OP_LOGE(context->GetNodeName(), "w_kv must have shape [512, 5120] or [32, 320, 16, 16]");
+        return ge::GRAPH_FAILED;
+    }
     const gert::StorageShape *wqbShape = context->GetInputShape(2);
     OP_CHECK_NULL_WITH_CONTEXT(context, wqbShape);
     const auto &wqbDims = wqbShape->GetStorageShape();
@@ -188,6 +232,7 @@ ge::graphStatus MlaPrologTiling(gert::TilingContext *context)
     data->aicNum = aicNum;
     data->projectionSplits = projectionSplits;
     data->narrowM = narrowM;
+    data->weightNz = wqaNz ? 1U : 0U;
     data->headNum = headNum;
     data->rmsNormEps = rmsNormEps;
     data->qaOffset = 0;

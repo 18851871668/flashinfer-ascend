@@ -23,14 +23,17 @@
 #include <cstdint>
 
 struct MlaPrologTilingData {
-    // Layout version 5 removes the update_kv_cache scalar (the fused cache
-    // scatter is the only KV write path). The device entry rejects any other
-    // version so a stale host/device pair cannot misinterpret the payload.
+    // Layout version 6 adds the weightNz flag selecting the FRACTAL_NZ
+    // projection weights; version 5 removed the update_kv_cache scalar (the
+    // fused cache scatter is the only KV write path). The device entry rejects
+    // any other version so a stale host/device pair cannot misinterpret it.
     uint32_t version;
     uint32_t t;
     uint32_t aicNum;
     uint32_t projectionSplits;
     uint32_t narrowM;
+    // 1 when w_qa/w_kv are BF16 FRACTAL_NZ, 0 for plain ND [N, K] weights.
+    uint32_t weightNz;
     // Local Q head count in [1,64] (TP shard size); Q-B output channels are
     // headNum * 512 and q_output is [t, headNum, 512].
     uint32_t headNum;

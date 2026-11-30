@@ -34,10 +34,12 @@ public:
             .ParamType(REQUIRED)
             .DataType({ge::DT_BF16})
             .Format({ge::FORMAT_ND});
+        // ND by default; FRACTAL_NZ is the optional pre-packed physical layout
+        // of the same logical weight.
         this->Input("w_qa")
             .ParamType(REQUIRED)
             .DataType({ge::DT_BF16})
-            .Format({ge::FORMAT_ND});
+            .FormatList({ge::FORMAT_ND, ge::FORMAT_FRACTAL_NZ});
         this->Input("w_qb")
             .ParamType(REQUIRED)
             .DataType({ge::DT_INT8})
@@ -45,7 +47,7 @@ public:
         this->Input("w_kv")
             .ParamType(REQUIRED)
             .DataType({ge::DT_BF16})
-            .Format({ge::FORMAT_ND});
+            .FormatList({ge::FORMAT_ND, ge::FORMAT_FRACTAL_NZ});
         this->Input("norm_weight_qa")
             .ParamType(REQUIRED)
             .DataType({ge::DT_BF16})

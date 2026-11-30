@@ -19,6 +19,7 @@ from flashinfer.operators.attention.mla_prolog.operator import (
     HEAD_DIM,
     MAX_HEAD_NUM,
     MIN_HEAD_NUM,
+    MAX_T,
     OPERATOR,
     QUANTIZATION,
     RMS_NORM_EPS_DEFAULT,
@@ -65,12 +66,12 @@ IMPLEMENTATION = AscendCImplementation(
         dtypes=("bfloat16", "int8", "float32", "int32"),
         physical_layouts=("ND", "NZ"),
         shape_ranges=(
-            ShapeRange(name="T", tensor_index=0, axis=0, minimum=1, maximum=4096),
-            ShapeRange(name="T", tensor_index=6, axis=0, minimum=1, maximum=4096),
-            ShapeRange(name="T", tensor_index=7, axis=0, minimum=1, maximum=4096),
-            ShapeRange(name="T", tensor_index=8, axis=0, minimum=1, maximum=4096),
-            ShapeRange(name="T", tensor_index=11, axis=0, minimum=1, maximum=4096),
-            ShapeRange(name="T", tensor_index=12, axis=0, minimum=1, maximum=4096),
+            ShapeRange(name="T", tensor_index=0, axis=0, minimum=1, maximum=MAX_T),
+            ShapeRange(name="T", tensor_index=6, axis=0, minimum=1, maximum=MAX_T),
+            ShapeRange(name="T", tensor_index=7, axis=0, minimum=1, maximum=MAX_T),
+            ShapeRange(name="T", tensor_index=8, axis=0, minimum=1, maximum=MAX_T),
+            ShapeRange(name="T", tensor_index=11, axis=0, minimum=1, maximum=MAX_T),
+            ShapeRange(name="T", tensor_index=12, axis=0, minimum=1, maximum=MAX_T),
             # Local Q head count for TP sharding (head_dim is fixed at 512).
             ShapeRange(name="q_head_num", tensor_index=11, axis=1,
                        minimum=MIN_HEAD_NUM, maximum=MAX_HEAD_NUM),
@@ -120,11 +121,15 @@ IMPLEMENTATION = AscendCImplementation(
     binding=NativeBinding(
         tensors=(
             _tensor("x", "input", "bfloat16", ("T", 5120)),
-            _tensor("w_qa", "input", "bfloat16", (1280, 5120)),
+            # Logical [N, K]; ND by default, or FRACTAL_NZ storage (same
+            # logical shape) when the caller pre-packs the weights.
+            _tensor("w_qa", "input", "bfloat16", (1280, 5120),
+                    physical_layouts=("ND", "NZ")),
             # NZ [q_head_num*16, 80, 16, 32] INT8; N = q_head_num*512.
             _tensor("w_qb", "input", "int8", ("QH16", 80, 16, 32),
                     physical_layouts=("NZ",)),
-            _tensor("w_kv", "input", "bfloat16", (512, 5120)),
+            _tensor("w_kv", "input", "bfloat16", (512, 5120),
+                    physical_layouts=("ND", "NZ")),
             _tensor("norm_weight_qa", "input", "bfloat16", (1280,)),
             _tensor("norm_weight_kv", "input", "bfloat16", (512,)),
             _tensor("rope_sin", "input", "float32", ("T", 1, 1, 64)),
@@ -141,7 +146,7 @@ IMPLEMENTATION = AscendCImplementation(
             _tensor("qr", "output", "bfloat16", ("T", 1280)),
         ),
         dimensions=(
-            ShapeConstraint(name="T", minimum=1, maximum=4096),
+            ShapeConstraint(name="T", minimum=1, maximum=MAX_T),
             ShapeConstraint(name="H", minimum=MIN_HEAD_NUM,
                             maximum=MAX_HEAD_NUM),
             # Symbols used by the dynamically shaped Q-B weight tensors; the
@@ -165,9 +170,10 @@ IMPLEMENTATION = AscendCImplementation(
         ),
     ),
     runner_factory=make_runner,
-    # Conservative bound for T=4096 and 24 AIC, derived from the kernel's
-    # MakeWorkspaceLayout (about 99 MiB); the exact size is host-computed.
-    workspace_bound=128 * 1024 * 1024,
+    # Declared bound at T=MAX_T for 24 AIC, from the kernel's workspace
+    # layout (3 splits * (1280 + 512) * 4 B per token + the QMM ring, about
+    # 1.42 GiB at 65536); the exact size is host-computed per call.
+    workspace_bound=1536 * 1024 * 1024,
     allow_jit_fallback=False,
 )
 

@@ -61,10 +61,12 @@ def mla_prolog(
 ):
     """Run the DS4.1 MLA prolog chain on Ascend910C.
 
-    ``x`` is BF16 ``[T,5120]`` with T in [1,4096]; ``q_head_num`` is the local
-    Q head count in [1,64] (default 64, for TP sharding); ``w_qb`` is INT8
-    FRACTAL_NZ ``[q_head_num*16,80,16,32]`` and ``w_qb_scale`` is
-    ``[q_head_num*512]``; ``kv_cache`` is BF16 ``[22594,128,512]``.
+    ``x`` is BF16 ``[T,5120]`` with T in [1,65536]; ``q_head_num`` is the local
+    Q head count in [1,64] (default 64, for TP sharding); ``w_qa`` is BF16
+    ``[1280,5120]`` and ``w_kv`` is BF16 ``[512,5120]``, both ND by default or
+    FRACTAL_NZ storage, ``w_qb`` is INT8 FRACTAL_NZ ``[q_head_num*16,80,16,32]``
+    and ``w_qb_scale`` is ``[q_head_num*512]``; ``kv_cache`` is BF16
+    ``[22594,128,512]``.
 
     The kernel always updates the cache rows named by ``cache_index[T,2]`` in
     place and returns ``(q_output[T,q_head_num,512], qr[T,1280])``, both BF16.

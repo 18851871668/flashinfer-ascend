@@ -1,7 +1,7 @@
 """DS4.1 MLA prolog: fused projection, norm, quantization and RoPE.
 
 The public contract is one BF16 token block ``x`` of shape ``[T, 5120]`` with
-``T`` in ``[1, 4096]`` and a local Q head count ``q_head_num`` in ``[1, 64]``.
+``T`` in ``[1, 65536]`` and a local Q head count ``q_head_num`` in ``[1, 64]``.
 The KV row is always scattered into ``kv_cache`` in place: the kernel writes the
 512 values of each token to the cache row addressed by ``cache_index[T, 2]``.
 There is no fresh KV output and no diagnostic mode. Rows not addressed by
@@ -25,11 +25,14 @@ default ``1e-6`` preserves the frozen contract and DS4.1 callers may pass
 
 ``q_head_num`` is the local Q head count in ``[1, 64]`` (default ``64``). TP
 sharding is the caller's responsibility: one device processes only its local
-heads and never communicates across cards. ``w_qb`` is
+heads and never communicates across cards. ``w_qa`` is BF16 ``[1280, 5120]``
+and ``w_kv`` is BF16 ``[512, 5120]``; both are plain ND by default and may be
+passed with FRACTAL_NZ storage (same logical shape) to use the pre-packed
+fractal L1 copy. The two projection weights must share one layout. ``w_qb`` is
 ``[q_head_num*16, 80, 16, 32]`` INT8 FRACTAL_NZ, ``w_qb_scale`` is
-``[q_head_num*512]``, ``q_output`` is ``[T, q_head_num, 512]`` and ``qr``
-stays ``[T, 1280]`` because Q-LoRA is not sharded. The default ``64`` keeps
-the previous byte-exact device behavior.
+``[q_head_num*512]``, ``q_output`` is ``[T, q_head_num, 512]`` and ``qr`` stays
+``[T, 1280]`` because Q-LoRA is not sharded. The default ``64`` keeps the
+previous byte-exact device behavior.
 
 ``w_qb_scale`` is required for the INT8 ``w_qb``: it is the per-output-channel
 dequantization scale. The Python entry keeps an optional ``None`` default, but
@@ -59,7 +62,7 @@ ROPE_DIM = 64
 CACHE_PAGES = 22594
 CACHE_ROWS = 128
 MIN_T = 1
-MAX_T = 4096
+MAX_T = 65536
 
 
 def q_out_dim(q_head_num=DEFAULT_HEAD_NUM):
@@ -135,7 +138,7 @@ def infer(arguments, layouts):
         raise ValueError(_W_QB_SCALE_ERROR)
     t = int(x.shape[0]) if len(x.shape) == 2 else -1
     if t < MIN_T or t > MAX_T:
-        raise ValueError("x must have shape [T, 5120] with T in [1, 4096]")
+        raise ValueError(f"x must have shape [T, 5120] with T in [1, {MAX_T}]")
     expected = {
         "x": (t, HIDDEN),
         "w_qa": (Q_LORA, HIDDEN),
@@ -170,13 +173,21 @@ def infer(arguments, layouts):
         if _dtype(tensors[name]) != dtype:
             raise ValueError(f"{name} requires {dtype}, got {_dtype(tensors[name])}")
     if layouts is not None:
-        # FRACTAL_NZ is the only non-ND public input; it is the packed INT8
-        # weight. kv_cache is logically NCL but physically contiguous ND.
+        # w_qa/w_kv accept ND (default) or pre-packed NZ, but only as a pair:
+        # the device entry runs one projection path per call. w_qb is always
+        # INT8 FRACTAL_NZ; kv_cache is logically NCL but physically ND.
         expected_layouts = {name: "ND" for name in INPUT_NAMES}
         expected_layouts["w_qb"] = "NZ"
         for name, layout in expected_layouts.items():
             if name in layouts and layouts[name] != layout:
                 raise ValueError(f"{name} requires {layout} physical layout")
+        if "w_qa" in layouts or "w_kv" in layouts:
+            w_qa_layout = layouts.get("w_qa", "ND")
+            w_kv_layout = layouts.get("w_kv", "ND")
+            if w_qa_layout not in ("ND", "NZ") or w_kv_layout not in ("ND", "NZ"):
+                raise ValueError("w_qa and w_kv must be ND or NZ")
+            if w_qa_layout != w_kv_layout:
+                raise ValueError("w_qa and w_kv must use the same physical layout")
     return Invocation(
         tuple(arguments[name] for name in INPUT_NAMES),
         (
@@ -211,7 +222,7 @@ def validate_values(arguments):
     x = arguments["x"]
     t = int(x.shape[0])
     if t < MIN_T or t > MAX_T:
-        raise ValueError("T must be in [1, 4096]")
+        raise ValueError(f"T must be in [1, {MAX_T}]")
     cache_index = arguments["cache_index"].detach().cpu()
     if bool((cache_index[:, 0] < 0).any()) or bool((cache_index[:, 0] >= CACHE_PAGES).any()):
         raise ValueError("cache page index is out of range")
@@ -406,12 +417,14 @@ OPERATOR = OperatorDefinition(
         "qr[T,1280] = q_norm(wq_a(x)). The fused kernel always scatters the "
         "computed BF16 RMSNorm+partial-RoPE row into the kv_cache rows "
         "addressed by cache_index[T,2]; unaddressed rows are sentinels and "
-        "there is no fresh kv output. w_qb is [q_head_num*16,80,16,32] INT8 "
-        "NZ and w_qb_scale is [q_head_num*512]; w_qb_scale is required even "
+        "there is no fresh kv output. w_qa is [1280,5120] BF16 and w_kv is "
+        "[512,5120] BF16, each ND or pre-packed NZ; w_qb is "
+        "[q_head_num*16,80,16,32] INT8 NZ and w_qb_scale is [q_head_num*512]; "
+        "w_qb_scale is required even "
         "though the Python entry keeps an optional None default. "
         "rms_norm_eps (default 1e-6) parameterizes both RMSNorm branches and "
         "must be finite and > 0. BF16 materialization points and INT8 dynamic "
-        "quantization are frozen. T is in [1,4096] and each call is one "
+        "quantization are frozen. T is in [1,65536] and each call is one "
         "launch. The public torch declaration lists kv_cache as a mutated "
         "argument. Graph capture is not declared."
     ),
