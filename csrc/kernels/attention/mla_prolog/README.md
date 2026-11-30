@@ -2,14 +2,13 @@
 
 DS4.1 MLA prolog 融合算子。一次 launch 完成 Q/KV 双投影、双 RMSNorm、Q 侧动态
 INT8 量化、INT8 GEMM、partial RoPE，并把 KV 行原地 scatter 到分页 `kv_cache`。
-仅保留 fused KV 写回路径，没有独立的 KV 输出。
 
 ## 产品支持情况
 
 | 产品 | 是否支持 |
 | --- | :---: |
-| Atlas A3 系列产品（Ascend910C / arch22） | √ |
-| Atlas A2 系列产品 | × |
+| Atlas A3 系列产品 | √ |
+| Atlas A2 系列产品 | √ |
 | Ascend950 系列 | × |
 
 ## 功能说明
@@ -25,17 +24,62 @@ INT8 量化、INT8 GEMM、partial RoPE，并把 KV 行原地 scatter 到分页 `
 
 计算链：
 
-1. `h_q = x @ w_qa.T`，然后 `qr = RMSNorm(h_q, norm_weight_qa)`；
-   `qr[T,1280]` 就是输出，同时也是动态量化阶段的输入；
-2. 对 `qr` 做 per-token 动态 INT8 量化；
-3. `q_raw = (qr_int8 @ w_qb) * per_token_scale * w_qb_scale`；
-4. 对 `q_raw` 每个 head 的最后 64 维做 interleaved partial RoPE，
-   得到 `q_output[T, q_head_num, 512]`；
-5. `h_kv = x @ w_kv.T`，然后 `kv = RMSNorm(h_kv, norm_weight_kv)`，
-   partial RoPE 后把整行 scatter 到
-   `kv_cache[cache_index[t,0], cache_index[t,1], :]`。
+```
+import torch
 
-`qr` 不随 `q_head_num` 切分；KV 行也不切分。TP 分片由调用方负责，算子不跨卡通信。
+
+def _rms_norm(x, weight, eps=1e-6):
+    x = x.float()
+    return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + eps) * weight.float()
+
+
+def _dynamic_quant(x):
+    """per-token 对称 INT8 量化，返回 (int8, per-token scale)。"""
+    x = x.float()
+    scale = x.abs().amax(-1).clamp_min(1e-12) / 127
+    q = (x / scale[..., None]).round().clamp(-127, 127).to(torch.int8)
+    return q, scale
+
+
+def _partial_rope(x, cos, sin):
+    """x: [T, ..., 512]；cos/sin: [T, 1, 1, 64]；只旋转最后 64 维。"""
+    t = x.shape[0]
+    c = cos.reshape(t, *([1] * (x.dim() - 2)), 32)
+    s = sin.reshape(t, *([1] * (x.dim() - 2)), 32)
+    even, odd = x[..., 448:512:2], x[..., 449:512:2]
+    x = x.clone()
+    x[..., 448:512:2] = even * c - odd * s
+    x[..., 449:512:2] = even * s + odd * c
+    return x
+
+
+@torch.no_grad()
+def mla_prolog_ref(x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
+                   rope_sin, rope_cos, cache_index, kv_cache,
+                   w_qb_scale, rms_norm_eps=1e-6, q_head_num=64):
+    # w_qb: 逻辑 [1280, q_head_num*512] int8；NZ 格式需先 unpack
+    t = x.shape[0]
+
+    # 1. Q 投影 + RMSNorm
+    qr = _rms_norm(x @ w_qa.T, norm_weight_qa, rms_norm_eps).to(torch.bfloat16)
+
+    # 2. per-token 动态 INT8 量化
+    q8, scale = _dynamic_quant(qr)
+
+    # 3. INT8 GEMM + per-token / per-channel 反量化
+    q_raw = (q8.float() @ w_qb.float()) * scale[..., None] * w_qb_scale.float()[None, :]
+    q_raw = q_raw.reshape(t, q_head_num, 512)
+
+    # 4. Q partial RoPE
+    q = _partial_rope(q_raw, rope_cos, rope_sin).to(torch.bfloat16)
+
+    # 5. KV 投影 + RMSNorm + partial RoPE + scatter
+    kv = _rms_norm(x @ w_kv.T, norm_weight_kv, rms_norm_eps).to(torch.bfloat16)
+    kv = _partial_rope(kv, rope_cos, rope_sin)
+    kv_cache[cache_index[:, 0].long(), cache_index[:, 1].long()] = kv
+
+    return q, qr
+```
 
 ## 接口
 
@@ -44,7 +88,7 @@ INT8 量化、INT8 GEMM、partial RoPE，并把 KV 行原地 scatter 到分页 `
 ```python
 from flashinfer.attention.mla_prolog import mla_prolog
 
-q_output, qr = mla_prolog(
+q, qr = mla_prolog(
     x, w_qa, w_qb, w_kv,
     norm_weight_qa, norm_weight_kv,
     rope_sin, rope_cos, cache_index, kv_cache,
@@ -58,8 +102,8 @@ q_output, qr = mla_prolog(
 )
 ```
 
-`q_out` 可以是单个 `q_output` Tensor，也可以是 `(q_output, qr)` 二元组；
-`qr_out` 可单独传。返回 `(q_output, qr)`。
+`q_out` 可以是单个 `q` Tensor，也可以是 `(q, qr)` 二元组；
+`qr_out` 可单独传。返回 `(q, qr)`。
 
 ## 参数说明
 
