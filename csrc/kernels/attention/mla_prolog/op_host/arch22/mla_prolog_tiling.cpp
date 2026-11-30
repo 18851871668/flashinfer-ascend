@@ -26,13 +26,11 @@
 
 namespace optiling {
 namespace {
-constexpr uint32_t kVersion = 4;
+constexpr uint32_t kVersion = 5;
 constexpr size_t kRmsNormEpsAttrIndex = 0;
 constexpr size_t kHeadNumAttrIndex = 1;
-constexpr size_t kUpdateKvCacheAttrIndex = 2;
 constexpr float kDefaultRmsNormEps = 1.0e-6F;
 constexpr int64_t kDefaultHeadNum = 64;
-constexpr bool kDefaultUpdateKvCache = true;
 constexpr uint32_t kHidden = 5120;
 constexpr uint32_t kQa = 1280;
 constexpr uint32_t kKv = 512;
@@ -85,12 +83,10 @@ ge::graphStatus MlaPrologTiling(gert::TilingContext *context)
         return ge::GRAPH_FAILED;
     }
 
-    // rms_norm_eps, q_head_num and update_kv_cache are OpDef attributes;
-    // optional callers get the framework-materialized defaults. Validate them
-    // before any launch.
+    // rms_norm_eps and q_head_num are OpDef attributes; optional callers get
+    // the framework-materialized defaults. Validate them before any launch.
     float rmsNormEps = kDefaultRmsNormEps;
     int64_t headNumAttr = kDefaultHeadNum;
-    bool updateKvCache = kDefaultUpdateKvCache;
     auto attrs = context->GetAttrs();
     if (attrs != nullptr) {
         const float *eps = attrs->GetAttrPointer<float>(kRmsNormEpsAttrIndex);
@@ -101,11 +97,6 @@ ge::graphStatus MlaPrologTiling(gert::TilingContext *context)
             attrs->GetAttrPointer<int64_t>(kHeadNumAttrIndex);
         if (heads != nullptr) {
             headNumAttr = *heads;
-        }
-        const bool *update =
-            attrs->GetAttrPointer<bool>(kUpdateKvCacheAttrIndex);
-        if (update != nullptr) {
-            updateKvCache = *update;
         }
     }
     if (!std::isfinite(rmsNormEps) || !(rmsNormEps > 0.0F)) {
@@ -122,7 +113,7 @@ ge::graphStatus MlaPrologTiling(gert::TilingContext *context)
 
     // w_qb is INT8 FRACTAL_NZ [headNum*16, 80, 16, 32]; w_qb_scale is BF16
     // [headNum*512]. Mismatched local head counts must fail on the host.
-    const gert::StorageShape *wqbShape = context->GetInputShape(3);
+    const gert::StorageShape *wqbShape = context->GetInputShape(2);
     OP_CHECK_NULL_WITH_CONTEXT(context, wqbShape);
     const auto &wqbDims = wqbShape->GetStorageShape();
     if (wqbDims.GetDimNum() != 4 ||
@@ -134,7 +125,7 @@ ge::graphStatus MlaPrologTiling(gert::TilingContext *context)
                 "w_qb must have shape [q_head_num*16, 80, 16, 32]");
         return ge::GRAPH_FAILED;
     }
-    const gert::StorageShape *wqbScaleShape = context->GetInputShape(4);
+    const gert::StorageShape *wqbScaleShape = context->GetInputShape(10);
     OP_CHECK_NULL_WITH_CONTEXT(context, wqbScaleShape);
     const auto &wqbScaleDims = wqbScaleShape->GetStorageShape();
     if (wqbScaleDims.GetDimNum() != 1 ||
@@ -143,7 +134,7 @@ ge::graphStatus MlaPrologTiling(gert::TilingContext *context)
                 "w_qb_scale must have shape [q_head_num*512]");
         return ge::GRAPH_FAILED;
     }
-    const gert::StorageShape *cacheShape = context->GetInputShape(10);
+    const gert::StorageShape *cacheShape = context->GetInputShape(9);
     OP_CHECK_NULL_WITH_CONTEXT(context, cacheShape);
     if (cacheShape->GetStorageShape().GetDimNum() != 3 ||
         cacheShape->GetStorageShape().GetDim(0) != kCachePages ||
@@ -162,19 +153,6 @@ ge::graphStatus MlaPrologTiling(gert::TilingContext *context)
             qDims.GetDim(2) != static_cast<int64_t>(kHeadDim)) {
             OP_LOGE(context->GetNodeName(),
                     "q_output must have shape [T, q_head_num, 512]");
-            return ge::GRAPH_FAILED;
-        }
-    }
-    // The kv output is always declared [T, 512]. With update_kv_cache=true the
-    // kernel leaves it untouched (no fused-path GM write); with false it is
-    // the only KV write target.
-    const gert::StorageShape *kvOutShape = context->GetOutputShape(2);
-    if (kvOutShape != nullptr) {
-        const auto &kvDims = kvOutShape->GetStorageShape();
-        if (kvDims.GetDimNum() != 2 || kvDims.GetDim(0) != t ||
-            kvDims.GetDim(1) != static_cast<int64_t>(kKv)) {
-            OP_LOGE(context->GetNodeName(),
-                    "kv must have shape [T, 512]");
             return ge::GRAPH_FAILED;
         }
     }
@@ -211,7 +189,6 @@ ge::graphStatus MlaPrologTiling(gert::TilingContext *context)
     data->projectionSplits = projectionSplits;
     data->narrowM = narrowM;
     data->headNum = headNum;
-    data->updateKvCache = updateKvCache ? 1U : 0U;
     data->rmsNormEps = rmsNormEps;
     data->qaOffset = 0;
     data->qaBytes = Align512(static_cast<uint64_t>(kMaxProjectionSplits) * t * kQa * sizeof(float));

@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import ExitStack
+import inspect
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,15 @@ def _outputs(result, count):
     if len(outputs) != count:
         raise AssertionError("operator returned the wrong number of outputs")
     return outputs
+
+
+def output_buffer_kwarg(call):
+    """Name of the first-output buffer parameter on a public entry."""
+    parameters = inspect.signature(call).parameters
+    for name in ("out", "q_out"):
+        if name in parameters:
+            return name
+    raise AssertionError("public entry has no out/q_out output buffer parameter")
 
 
 def case_output_count(operator, cases, configuration):
@@ -134,7 +144,10 @@ def numerical_cases(torch, torch_npu, name, *, first_only=False, kernel_id=None,
         supplied = tuple(allocate_output(OutputSpec(tuple(t.shape), str(t.dtype).removeprefix("torch."), t.device))
                          for t in outputs)
         output_pointers = tuple(t.data_ptr() for t in supplied)
-        returned = _outputs(call(*args, out=supplied[0] if len(supplied) == 1 else supplied, **options), len(supplied))
+        returned = _outputs(call(
+            *args,
+            **{output_buffer_kwarg(call): supplied[0] if len(supplied) == 1 else supplied},
+            **options), len(supplied))
         assert all(a is b for a, b in zip(returned, supplied)), "out identity changed"
         assert output_pointers == tuple(t.data_ptr() for t in supplied), "out storage changed"
         assert pointers == tuple(t.data_ptr() for t in originals), "input storage changed"
