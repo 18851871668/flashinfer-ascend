@@ -53,54 +53,28 @@ q, qr = mla_prolog(
 伪代码（`bf16()` 表示该步按 BF16 物化）：
 
 ```text
-mla_prolog(x, w_qa, w_qb, w_kv,
-           norm_weight_qa, norm_weight_kv,
-           rope_sin, rope_cos, cache_index, kv_cache,
-           w_qb_scale, rms_norm_eps, q_head_num):
-
+mla_prolog(x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
+           rope_sin, rope_cos, cache_index, kv_cache, w_qb_scale,
+           eps, q_head_num):
     T = x.shape[0]
-    # w_qb: 逻辑 [1280, q_head_num*512] int8；NZ 格式需先 unpack
-
-    # 1. Q 投影 + RMSNorm
-    h_q = x @ w_qa^T
-    qr  = bf16(RMSNorm(h_q, norm_weight_qa, rms_norm_eps))
-
-    # 2. per-token 动态 INT8 量化
+    qr = bf16(RMSNorm(x @ w_qa^T, norm_weight_qa, eps))
     s  = max(|qr|, dim=-1) / 127
-    q8 = int8(round(qr / s))            # s=0 时 q8=0
-
-    # 3. INT8 GEMM + per-token / per-channel 反量化
-    q_raw = (q8 @ w_qb) * s * w_qb_scale    # s: [T]，w_qb_scale: [N]
-    q_raw = reshape(q_raw, [T, q_head_num, 512])
-
-    # 4. Q partial RoPE
-    q = bf16(partial_rope(q_raw, rope_cos, rope_sin))
-
-    # 5. KV 投影 + RMSNorm + partial RoPE + scatter
-    h_kv = x @ w_kv^T
-    kv   = bf16(RMSNorm(h_kv, norm_weight_kv, rms_norm_eps))
-    kv   = partial_rope(kv, rope_cos, rope_sin)
-
-    for t in 0 .. T-1:
-        page, row = cache_index[t]
-        kv_cache[page, row] = kv[t]
-
+    q8 = int8(round(qr / s))                 # s=0 -> q8=0
+    q  = (q8 @ w_qb) * s * w_qb_scale
+    q  = bf16(partial_rope(reshape(q, [T, q_head_num, 512]),
+                           rope_cos, rope_sin))
+    kv = bf16(RMSNorm(x @ w_kv^T, norm_weight_kv, eps))
+    kv = partial_rope(kv, rope_cos, rope_sin)
+    for t in 0..T-1:
+        kv_cache[cache_index[t].page, cache_index[t].row] = kv[t]
     return q, qr
 
+RMSNorm(h, w, eps) = h / sqrt(mean(h^2, -1) + eps) * w
 
-RMSNorm(h, w, eps):
-    return h / sqrt(mean(h^2, dim=-1) + eps) * w
-
-
-partial_rope(x, cos, sin):
-    # Q: x [T, q_head_num, 512]；KV: x [T, 512]
-    # cos/sin: [T, 1, 1, 64]，只旋转最后 64 维，偶数/奇数通道成对
-    for each token t, head h, pair i in 0 .. 31:
-        e = x[t, h, 448 + 2i]
-        o = x[t, h, 449 + 2i]
-        x[t, h, 448 + 2i] = e * cos[t, 2i] - o * sin[t, 2i]
-        x[t, h, 449 + 2i] = e * sin[t, 2i] + o * cos[t, 2i]
-    return x
+partial_rope(x, cos, sin):  # last 64 of 512, pair (2i, 2i+1)
+    e, o = x[..., 448+2i], x[..., 449+2i]
+    x[..., 448+2i] = e*cos[...,2i] - o*sin[...,2i]
+    x[..., 449+2i] = e*sin[...,2i] + o*cos[...,2i]
 ```
 
 ## 参数说明
