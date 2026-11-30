@@ -63,8 +63,8 @@ mla_prolog(x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
     q  = partial_rope(q).to(bf16)
     kv = rmsnrom(x @ w_kv^T).to(bf16)
     kv = partial_rope(kv)
-    for t in 0..T-1:
-        kv_cache[cache_index[t].page, cache_index[t].row] = kv[t]
+    kv_cache = scatter_update(kv)
+
     return q, qr
 ```
 
