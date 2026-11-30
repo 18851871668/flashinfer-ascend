@@ -86,6 +86,9 @@ w_qb_nz = torch_npu.npu_format_cast(pack_weight_nz(w_qb_logical).npu(), 29)
 assert torch_npu.get_npu_format(w_qb_nz) == 29  # FRACTAL_NZ
 ```
 
+`pack_weight_nz` 是测试用例里的打包辅助函数，见
+`flashinfer/operators/attention/mla_prolog/cases.py`。
+
 逻辑权重 `[K=1280, N=q_head_num*512]` 打包成
 `[N/32, K/16, 16, 32] = [q_head_num*16, 80, 16, 32]`。其他张量必须是 ND。
 
