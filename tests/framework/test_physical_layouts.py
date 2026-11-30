@@ -137,6 +137,12 @@ def test_physical_layout_constraint_applies_to_every_input(npu_hardware, allowed
         assert all("物理排布" in reason and "支持集" in reason for reason in reasons)
 
 
+def test_absent_optional_tensor_has_no_physical_layout(npu_hardware):
+    capability = CapabilitySpec(_OP, physical_layouts=("ND",))
+    signature = replace(_signature(("ND", "")), dtypes=("float16", "none"))
+    assert not capability.unsupported_reasons(signature, npu_hardware)
+
+
 def test_missing_tensor_metadata_rejects_declared_layout(npu_hardware):
     reasons = CapabilitySpec(_OP, physical_layouts=("ND",)).unsupported_reasons(
         InputSignature(_OP), npu_hardware,

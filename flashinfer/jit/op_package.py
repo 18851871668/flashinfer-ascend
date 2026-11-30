@@ -190,7 +190,7 @@ def verify_op_package(directory, spec):
             if recipe.extended_aclnn:
                 attributes = support.get("attrs", ())
                 expected = [(a.name, a.opdef_dtype)
-                            for a in recipe.attributes]
+                            for a in recipe.attributes if not a.value_dependent_input]
                 if [(a.get("name"), a.get("dtype")) for a in attributes] != expected:
                     raise SchemaError("extended package attribute order/types differ from recipe")
             if (recipe.workspace_bytes == "dynamic"
@@ -210,6 +210,20 @@ def _binary_tensor_signatures(recipe, support):
     for role, key in (("input", "inputs"), ("output", "outputs")):
         declared = [p for p in recipe.tensor_parameters if p.role == role]
         slots = support.get(key, ())
+        if role == "input":
+            value_inputs = tuple(a for a in recipe.attributes if a.value_dependent_input)
+            if value_inputs:
+                expected = [
+                    (a.name, "int64", "ND", "optional") for a in value_inputs
+                ]
+                actual = [
+                    tuple(slot.get(field) for field in ("name", "dtype", "format", "paramType"))
+                    if isinstance(slot, dict) else ()
+                    for slot in slots[len(declared):]
+                ]
+                if actual != expected:
+                    raise SchemaError("v2 package value-dependent input slots differ from recipe")
+                slots = slots[:len(declared)]
         if len(slots) != len(declared):
             raise SchemaError("v2 package tensor parameter order/types differ from recipe: " + role)
         for parameter, slot in zip(declared, slots):

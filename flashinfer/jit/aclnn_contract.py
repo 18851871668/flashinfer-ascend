@@ -42,6 +42,7 @@ class AttributeParameter:
     minimum: object = None
     maximum: object = None
     optional: bool = False
+    value_dependent_input: bool = False
 
     @property
     def opdef_dtype(self):
@@ -53,6 +54,8 @@ class AttributeParameter:
             result["default"] = {"real": self.default.real, "imag": self.default.imag}
         if not self.optional:
             result.pop("optional")
+        if not self.value_dependent_input:
+            result.pop("value_dependent_input")
         return result
 
     def __post_init__(self):
@@ -61,6 +64,8 @@ class AttributeParameter:
             or not self.name.isidentifier()
             or self.dtype not in _ATTRIBUTE_KINDS
             or type(self.optional) is not bool
+            or type(self.value_dependent_input) is not bool
+            or self.value_dependent_input and (self.dtype != "int_array" or not self.optional)
             or self.optional and self.dtype not in {"int_array", "scalar"}
         ):
             raise SchemaError("invalid ACLNN attribute declaration")
