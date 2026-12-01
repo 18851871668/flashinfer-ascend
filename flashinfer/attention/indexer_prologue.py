@@ -105,12 +105,12 @@ def validate_indexer_prologue_k_static(
     if tuple(rope_sin.shape) != (tokens, 1, 1, K_ROPE_DIM):
         raise ValueError("rope_sin must be [T,1,1,64]")
     if _dtype_name(indices) != "int32" or tuple(indices.shape) != (tokens, 2):
-        raise ValueError("indices must be int32 [T,2]")
-    blocks, slots = _validate_cache(torch, k_cache, "k_cache", "int8", K_CACHE_LAST_DIM)
+        raise ValueError("cache_index must be int32 [T,2]")
+    blocks, slots = _validate_cache(torch, k_cache, "kv_cache", "int8", K_CACHE_LAST_DIM)
     scale_blocks, scale_slots = _validate_cache(
-        torch, k_scale_cache, "k_scale_cache", "float16", 1)
+        torch, k_scale_cache, "kv_scale_cache", "float16", 1)
     if (blocks, slots) != (scale_blocks, scale_slots):
-        raise ValueError("k_cache and k_scale_cache must share [NB,NS]")
+        raise ValueError("kv_cache and kv_scale_cache must share [NB,NS]")
     if isinstance(norm_eps, bool) or not isinstance(norm_eps, (int, float)):
         raise ValueError("norm_eps must be a finite positive float")
     import struct
@@ -126,14 +126,14 @@ def _validate_slots(indices, blocks, slots):
     values = indices.detach().cpu().tolist()
     for row, pair in enumerate(values):
         if not isinstance(pair, (list, tuple)) or len(pair) != 2:
-            raise ValueError("indices row %d must contain [block_id,block_offset]" % row)
+            raise ValueError("cache_index row %d must contain [block_id,block_offset]" % row)
         block, slot = int(pair[0]), int(pair[1])
         if block == -1 and slot == -1:
             continue
         if block < 0 or slot < 0:
-            raise ValueError("indices row %d has an unsupported negative address" % row)
+            raise ValueError("cache_index row %d has an unsupported negative address" % row)
         if block >= blocks or slot >= slots:
-            raise ValueError("indices row %d is outside [NB,NS]" % row)
+            raise ValueError("cache_index row %d is outside [NB,NS]" % row)
 
 
 def validate_indexer_prologue_k_call(

@@ -33,7 +33,7 @@ def test_invalid_slots_fail_before_dispatch(npu_runtime, indices):
     _, _ = npu_runtime
     cpu, _ = cases.make_inputs(torch, tokens=1)
     cpu["indices"] = torch.tensor([indices], dtype=torch.int32)
-    with pytest.raises(ValueError, match="indices"):
+    with pytest.raises(ValueError, match="cache_index"):
         flashinfer.indexer_prologue_k(
             cpu["latent"].npu(), cpu["wk"].npu(), cpu["norm_weight"].npu(),
             cpu["rope_sin"].npu(), cpu["rope_cos"].npu(), cpu["indices"].npu(),
@@ -64,7 +64,7 @@ def test_direct_torch_rejects_invalid_slots(npu_runtime, indices):
     from flashinfer.aclnn._ops import ensure_registered
     ensure_registered()
     cpu, _ = cases.make_inputs(torch, tokens=1)
-    with pytest.raises(ValueError, match="indices"):
+    with pytest.raises(ValueError, match="cache_index"):
         torch.ops.flashinfer.indexer_prologue_k(
             cpu["latent"].npu(), cpu["wk"].npu(), cpu["norm_weight"].npu(),
             cpu["rope_sin"].npu(), cpu["rope_cos"].npu(),
