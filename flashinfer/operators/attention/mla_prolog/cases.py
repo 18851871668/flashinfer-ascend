@@ -207,7 +207,7 @@ def sample(torch, torch_npu, *, t=1, rms_norm_eps=1.0e-6,
     keyword because the public facade exposes it as keyword-only.
     ``weight_layout="nz"`` keeps the logical [N, K] shape of ``w_qa``/``w_kv``
     but stores them as FRACTAL_NZ; ``"nd"`` is the default path.
-    ``cache_pages``/``cache_rows`` pick the kv_cache [P, rows, 512] geometry;
+    ``cache_pages``/``cache_rows`` pick the kv_cache [P, B, 1, 512] geometry;
     the last row of the last page stays the untouched sentinel.
     """
     rng = torch.Generator().manual_seed(20261117 + int(t))
@@ -239,9 +239,11 @@ def sample(torch, torch_npu, *, t=1, rms_norm_eps=1.0e-6,
         return torch_npu.npu_format_cast(tensor.npu(), 2) if tensor.dim() == 4 else tensor.npu()
 
     x_device = nd(x)
-    cache = torch.zeros(
-        (cache_pages, cache_rows, KV_LORA), dtype=dtype, device=x_device.device)
-    cache[cache_pages - 1, cache_rows - 1].copy_(
+    # TorchNPU labels fresh 4-D tensors NCHW; the public contract is ND.
+    cache = torch_npu.npu_format_cast(
+        torch.zeros((cache_pages, cache_rows, 1, KV_LORA), dtype=dtype,
+                    device=x_device.device), 2)
+    cache[cache_pages - 1, cache_rows - 1, 0].copy_(
         sentinel_row(torch).to(cache.device))
 
     def projection_weight(tensor):
@@ -315,12 +317,12 @@ def verify_effect(torch, call, args, options, outputs):
     """Check the cache effect the fresh outputs cannot express."""
     cache = args[-1]
     cache_index = args[-2].detach().to(cache.device).long()
-    sentinel = cache[int(cache.shape[0]) - 1, int(cache.shape[1]) - 1].detach().to(
+    sentinel = cache[int(cache.shape[0]) - 1, int(cache.shape[1]) - 1, 0].detach().to(
         "cpu", torch.float32)
     if not torch.equal(sentinel, sentinel_row(torch)):
         raise AssertionError("kv_cache sentinel row was modified")
     updates = golden_kv_updates(
         torch, args[0], args[3], args[5], args[7], args[6],
         rms_norm_eps=float(options.get("rms_norm_eps", 1.0e-6)))
-    actual = cache[cache_index[:, 0], cache_index[:, 1]].detach().to("cpu", torch.float32)
+    actual = cache[cache_index[:, 0], cache_index[:, 1], 0].detach().to("cpu", torch.float32)
     torch.testing.assert_close(actual, updates, atol=0.0156, rtol=0.0156)

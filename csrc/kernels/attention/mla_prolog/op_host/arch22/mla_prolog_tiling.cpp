@@ -178,20 +178,22 @@ ge::graphStatus MlaPrologTiling(gert::TilingContext *context)
                 "w_qb_scale must have shape [q_head_num*512]");
         return ge::GRAPH_FAILED;
     }
-    // kv_cache is [P, cacheRows, 512]: the caller picks the page count and the
-    // token slots per page, the row width stays the KV latent size. cache_index
-    // (page, row) addresses the flattened slot; page/row bounds and uniqueness
-    // are the caller's contract, checked by the Python value hook.
+    // kv_cache is [P, B, 1, 512]: the caller picks the page count P and the
+    // token slots per page B, the trailing 1 is the slot dim and the row width
+    // stays the KV latent size. cache_index (page, row) addresses the flattened
+    // slot; page/row bounds and uniqueness are the caller's contract, checked
+    // by the Python value hook.
     const gert::StorageShape *cacheShape = context->GetInputShape(9);
     OP_CHECK_NULL_WITH_CONTEXT(context, cacheShape);
     const auto &cacheDims = cacheShape->GetStorageShape();
-    if (cacheDims.GetDimNum() != 3 ||
+    if (cacheDims.GetDimNum() != 4 ||
         cacheDims.GetDim(0) < 1 || cacheDims.GetDim(1) < 1 ||
         cacheDims.GetDim(0) > kMaxCacheExtent ||
         cacheDims.GetDim(1) > kMaxCacheExtent ||
-        cacheDims.GetDim(2) != static_cast<int64_t>(kKv)) {
+        cacheDims.GetDim(2) != 1 ||
+        cacheDims.GetDim(3) != static_cast<int64_t>(kKv)) {
         OP_LOGE(context->GetNodeName(),
-                "kv_cache must have shape [P, cacheRows, 512] with P, cacheRows > 0");
+                "kv_cache must have shape [P, B, 1, 512] with P, B > 0");
         return ge::GRAPH_FAILED;
     }
     // InferShape already derived q_output from the same attribute; re-check it

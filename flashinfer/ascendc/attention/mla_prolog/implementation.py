@@ -141,8 +141,8 @@ IMPLEMENTATION = AscendCImplementation(
             _tensor("rope_cos", "input", "float32", ("T", 1, 1, 64)),
             _tensor("cache_index", "input", "int32", ("T", 2)),
             # The kernel writes the addressed rows of this input in place.
-            # [P, cache_rows, 512]: both leading extents are caller-chosen.
-            _tensor("kv_cache", "input", "bfloat16", ("PAGES", "ROWS", 512)),
+            # [P, B, 1, 512]: both leading extents are caller-chosen.
+            _tensor("kv_cache", "input", "bfloat16", ("PAGES", "ROWS", 1, 512)),
             # Required per-output-channel dequantization scale for the INT8
             # w_qb; keyword-only in the public facade, last in the native ABI.
             _tensor("w_qb_scale", "input", "bfloat16", ("QH512",)),

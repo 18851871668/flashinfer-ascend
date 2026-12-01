@@ -37,7 +37,7 @@ def arguments(t=1, rms_norm_eps=RMS_NORM_EPS_DEFAULT,
         "rope_sin": meta((t, 1, 1, ROPE_DIM), torch.float32),
         "rope_cos": meta((t, 1, 1, ROPE_DIM), torch.float32),
         "cache_index": meta((t, 2), torch.int32),
-        "kv_cache": meta((CACHE_PAGES, CACHE_ROWS, KV_LORA), torch.bfloat16),
+        "kv_cache": meta((CACHE_PAGES, CACHE_ROWS, 1, KV_LORA), torch.bfloat16),
         "w_qb_scale": (meta((q_out_dim(q_head_num),), torch.bfloat16)
                        if with_scale else None),
         "rms_norm_eps": rms_norm_eps,
@@ -202,7 +202,7 @@ def test_invalid_metadata_is_rejected_before_dispatch():
     for change in (
         {"x": meta((0, HIDDEN), torch.bfloat16)},
         {"w_qb": meta((Q_LORA, q_out_dim()), torch.int8)},
-        {"kv_cache": meta((CACHE_PAGES, CACHE_ROWS, KV_LORA - 1), torch.bfloat16)},
+        {"kv_cache": meta((CACHE_PAGES, CACHE_ROWS, 1, KV_LORA - 1), torch.bfloat16)},
         {"rope_cos": meta((1, 1, ROPE_DIM), torch.float32)},
     ):
         values = arguments()
@@ -217,7 +217,7 @@ def test_invalid_metadata_is_rejected_before_dispatch():
 def test_kv_cache_geometry_is_caller_chosen():
     for pages, rows in ((1, 1), (7, 3), (CACHE_PAGES, CACHE_ROWS)):
         values = arguments(2)
-        values["kv_cache"] = meta((pages, rows, KV_LORA), torch.bfloat16)
+        values["kv_cache"] = meta((pages, rows, 1, KV_LORA), torch.bfloat16)
         invocation = infer(values, None)
         assert [spec.shape for spec in invocation.outputs] == [
             (2, DEFAULT_HEAD_NUM, HEAD_DIM), (2, Q_LORA)]

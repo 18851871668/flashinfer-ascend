@@ -39,9 +39,9 @@ q, qr = mla_prolog(
   （interleaved RoPE）。
 - `cache_index` 第一维必须等于 `T`，单次调用内 `(page, row)` 必须唯一；
   未寻址的 cache 行保持原值。
-- `kv_cache` 是 `[P, cache_rows, 512]`：页数 `P` 和每页槽位数 `cache_rows`
-  都由调用方决定（正整数），只有最后一维（KV latent 宽度）固定为 512。
-  `cache_index` 的 `page` 必须落在 `[0, P)`、`row` 落在 `[0, cache_rows)`。
+- `kv_cache` 是 `[P, B, 1, 512]`：页数 `P` 和每页槽位数 `B` 都由调用方决定
+  （正整数），第三维固定为 1，只有最后一维（KV latent 宽度）固定为 512。
+  `cache_index` 的 `page` 必须落在 `[0, P)`、`row` 落在 `[0, B)`。
 - 固定维度：
 
   - `HIDDEN = 5120`
@@ -86,8 +86,8 @@ mla_prolog(x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
 | `norm_weight_kv` | `[512]` | BF16 | ND | KV 分支 RMSNorm affine weight |
 | `rope_sin` | `[T, 1, 1, 64]` | FP32 | ND | partial RoPE sin |
 | `rope_cos` | `[T, 1, 1, 64]` | FP32 | ND | partial RoPE cos |
-| `cache_index` | `[T, 2]` | INT32 | ND | 每行 `(page, row)`，page ∈ [0,P)，row ∈ [0,cache_rows) |
-| `kv_cache` | `[P, cache_rows, 512]` | BF16 | ND | 分页 KV cache，`P`/`cache_rows` 由调用方定，按 `cache_index` 原地写 |
+| `cache_index` | `[T, 2]` | INT32 | ND | 每行 `(page, row)`，page ∈ [0,P)，row ∈ [0,B) |
+| `kv_cache` | `[P, B, 1, 512]` | BF16 | ND | 分页 KV cache，`P`/`B` 由调用方定，按 `cache_index` 原地写 |
 | `w_qb_scale` | `[q_head_num*512]` | BF16 | ND | INT8 权重的 per-output-channel 反量化 scale |
 
 

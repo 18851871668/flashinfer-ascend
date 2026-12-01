@@ -18,8 +18,8 @@ The fused chain is:
 5. ``x @ w_kv.T`` then RMSNorm with ``norm_weight_kv``, partial RoPE, and an
    in-place scatter of the 512 values into the ``kv_cache`` rows addressed by
    ``cache_index[T, 2]`` (``page`` then ``row``). ``kv_cache`` is
-   ``[P, cache_rows, 512]``: the caller chooses the page count and the slots
-   per page, only the 512-value row width is fixed.
+   ``[P, B, 1, 512]``: the caller chooses the page count P and the slots per
+   page B, only the 512-value row width is fixed.
 
 ``rms_norm_eps`` is the FP32 epsilon added to both RMSNorm branches; the
 default ``1e-6`` preserves the frozen contract and DS4.1 callers may pass
@@ -62,7 +62,7 @@ MIN_HEAD_NUM = 1
 NOPE_DIM = 448
 ROPE_DIM = 64
 # Default cache geometry used by the numeric cases. kv_cache itself accepts any
-# [P, cache_rows, 512] with positive extents; the row width is fixed.
+# [P, B, 1, 512] with positive extents; the row width is fixed.
 CACHE_PAGES = 22594
 CACHE_ROWS = 128
 MIN_T = 1
@@ -167,16 +167,17 @@ def infer(arguments, layouts):
     for name, shape in expected.items():
         if _shape(tensors[name]) != shape:
             raise ValueError(f"{name} must have shape {shape}, got {_shape(tensors[name])}")
-    # kv_cache is [P, cache_rows, 512]: the caller picks both leading extents,
-    # the row width stays the KV latent size. cache_index carries (page, row)
-    # as int32 in the kernel, so both extents must fit an int32.
+    # kv_cache is [P, B, 1, 512]: the caller picks the page count P and the
+    # token slots per page B, the trailing 1 is the slot dim and the row width
+    # stays the KV latent size. cache_index carries (page, row) as int32 in the
+    # kernel, so both extents must fit an int32.
     cache_shape = _shape(tensors["kv_cache"])
-    if (len(cache_shape) != 3 or cache_shape[2] != KV_LORA
+    if (len(cache_shape) != 4 or cache_shape[2] != 1 or cache_shape[3] != KV_LORA
             or cache_shape[0] < 1 or cache_shape[1] < 1
             or cache_shape[0] > MAX_CACHE_EXTENT or cache_shape[1] > MAX_CACHE_EXTENT):
         raise ValueError(
-            "kv_cache must have shape [P, cache_rows, 512] with positive "
-            f"extents <= {MAX_CACHE_EXTENT}, got {cache_shape}")
+            "kv_cache must have shape [P, B, 1, 512] with positive extents "
+            f"<= {MAX_CACHE_EXTENT}, got {cache_shape}")
     dtypes = {
         "x": "bfloat16", "w_qa": "bfloat16", "w_qb": "int8",
         "w_kv": "bfloat16", "norm_weight_qa": "bfloat16",
