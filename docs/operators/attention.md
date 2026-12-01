@@ -12,7 +12,7 @@
 | 独立 dense CATLASS | `single_prefill_with_kv_cache_catlass` | Ascend910B/Ascend910C/Ascend950、本仓 AOT，允许声明范围内的缺包 JIT |
 | MLA sparse | `sparse_flash_attention` | Ascend910B/Ascend910C 共用 arch22、本仓 AOT-only；没有同 op 的 CANN/Triton 生产实现 |
 | 分组 QKV 重排 | `permute_qkv(q, k, v, split_size)` | Ascend910B/Ascend910C，arch22 向量核 AOT |
-| IndexerPrologue QW | `indexer_prologue_qw`（`prequantized=True` 复用同一入口） | Ascend910B/Ascend910C，单 mixed launch；dense 每次执行 weight DynamicQuant，prequantized 显式接收调用方 NZ weight/scale |
+| IndexerPrologue QW | `indexer_prologue_qw`（dense BF16） | Ascend910B/Ascend910C，单 mixed launch；activation/weight DynamicQuant 均在 launch 内完成 |
 | IndexerPrologue K | `indexer_prologue_k` | Ascend910B/Ascend910C，单 mixed launch；原地更新调用方的独立-strided key/scale cache，返回 `None` |
 
 普通 single 的 auto 会读取全局默认，普通 batch Tensor 的非 reference plan 分支固定请求 cann；它们不是任意后端的统一占位接口。完整规则见 [后端路由](../concepts/backend-routing.md)。
