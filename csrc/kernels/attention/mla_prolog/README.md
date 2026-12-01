@@ -50,13 +50,12 @@ q, qr = mla_prolog(
 mla_prolog(x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
            rope_sin, rope_cos, cache_index, kv_cache, w_qb_scale,
            eps, q_head_num):
-    T = x.shape[0]
     qr = rmsnrom(x @ w_qa^T).to(bf16)
     q8 = quant_int8(qr)
     q = q8 @ w_qb
-    q  = partial_rope(q).to(bf16)
+    q  = rope(q).to(bf16)
     kv = rmsnrom(x @ w_kv^T).to(bf16)
-    kv = partial_rope(kv)
+    kv = rope(kv)
     kv_cache = scatter_update(kv)
 
     return q, qr
@@ -76,7 +75,7 @@ mla_prolog(x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
 | `norm_weight_kv` | `[512]` | BF16 | ND | KV 分支 RMSNorm affine weight |
 | `rope_sin` | `[T, 1, 1, 64]` | FP32 | ND | partial RoPE sin |
 | `rope_cos` | `[T, 1, 1, 64]` | FP32 | ND | partial RoPE cos |
-| `cache_index` | `[T, 2]` | INT32 | ND | 每行 `(page, row)`，page ∈ [0,P)，row ∈ [0,B) |
+| `cache_index` | `[T, 2]` | INT32 | ND | 每行 `(page, block)`，page ∈ [0,P)，block ∈ [0,B) |
 | `kv_cache` | `[P, B, 1, 512]` | BF16 | ND | 分页 KV cache |
 | `w_qb_scale` | `[q_head_num*512]` | BF16 | ND | INT8 权重的 per-output-channel 反量化 scale |
 
