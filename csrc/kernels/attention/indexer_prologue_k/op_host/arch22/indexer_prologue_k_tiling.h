@@ -20,14 +20,14 @@
 namespace optiling {
 BEGIN_TILING_DATA_DEF(IndexerPrologueKFullFusionTilingData)
 TILING_DATA_FIELD_DEF(int32_t, totalRows);
-TILING_DATA_FIELD_DEF(int32_t, numBatch);
-TILING_DATA_FIELD_DEF(int32_t, numSlotPerBatch);
+TILING_DATA_FIELD_DEF(int32_t, numPage);
+TILING_DATA_FIELD_DEF(int32_t, numBlock);
 TILING_DATA_FIELD_DEF(int32_t, usedCores);
 TILING_DATA_FIELD_DEF(int32_t, baseM);
-TILING_DATA_FIELD_DEF(uint64_t, kCacheBlockStride);
-TILING_DATA_FIELD_DEF(uint64_t, kCacheSlotStride);
-TILING_DATA_FIELD_DEF(uint64_t, kScaleBlockStride);
-TILING_DATA_FIELD_DEF(uint64_t, kScaleSlotStride);
+TILING_DATA_FIELD_DEF(uint64_t, kvCacheBlockStride);
+TILING_DATA_FIELD_DEF(uint64_t, kvCacheSlotStride);
+TILING_DATA_FIELD_DEF(uint64_t, kvScaleBlockStride);
+TILING_DATA_FIELD_DEF(uint64_t, kvScaleSlotStride);
 TILING_DATA_FIELD_DEF(float, eps);
 TILING_DATA_FIELD_DEF(int32_t, normIsFp32);
 TILING_DATA_FIELD_DEF_STRUCT(TCubeTiling, mmTiling);

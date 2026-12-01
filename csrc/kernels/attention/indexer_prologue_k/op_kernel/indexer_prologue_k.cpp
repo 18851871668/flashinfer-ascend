@@ -29,14 +29,14 @@ namespace optiling {
 // Device-side ABI mirror of the host TILING_DATA fields, in identical order.
 struct IndexerPrologueKFullFusionTilingData {
     int32_t totalRows;
-    int32_t numBatch;
-    int32_t numSlotPerBatch;
+    int32_t numPage;
+    int32_t numBlock;
     int32_t usedCores;
     int32_t baseM;
-    uint64_t kCacheBlockStride;
-    uint64_t kCacheSlotStride;
-    uint64_t kScaleBlockStride;
-    uint64_t kScaleSlotStride;
+    uint64_t kvCacheBlockStride;
+    uint64_t kvCacheSlotStride;
+    uint64_t kvScaleBlockStride;
+    uint64_t kvScaleSlotStride;
     float eps;
     int32_t normIsFp32;
     // Host TILING_DATA_FIELD_DEF_STRUCT always aligns nested structs to 8.
@@ -116,17 +116,17 @@ public:
         baseM = tilingData.baseM;
         normIsFp32 = tilingData.normIsFp32;
         eps = tilingData.eps;
-        keyBlockStride = tilingData.kCacheBlockStride;
-        keySlotStride = tilingData.kCacheSlotStride;
-        scaleBlockStride = tilingData.kScaleBlockStride;
-        scaleSlotStride = tilingData.kScaleSlotStride;
+        keyBlockStride = tilingData.kvCacheBlockStride;
+        keySlotStride = tilingData.kvCacheSlotStride;
+        scaleBlockStride = tilingData.kvScaleBlockStride;
+        scaleSlotStride = tilingData.kvScaleSlotStride;
         mmTiling = tilingData.mmTiling;
         latentArgs = latent;
-        indicesArgs = cache_index;
+        cacheIndexArgs = cache_index;
         workspaceArgs = workspace;
-        normWeightArgs = norm_weight_k;
+        normWeightKArgs = norm_weight_k;
 
-        wkGm.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(w_k),
+        wKGm.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(w_k),
                              HEAD_DIM * INPUT_DIM); // scalar-review: layout-view; typed GM view
         normGm.SetGlobalBuffer(reinterpret_cast<__gm__ NormWeightT*>(norm_weight_k),
                                HEAD_DIM); // scalar-review: layout-view; typed GM view
@@ -136,8 +136,8 @@ public:
                               totalRows * ROPE_DIM); // scalar-review: layout-view; typed GM view
         sinGm.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(rope_sin),
                               totalRows * ROPE_DIM); // scalar-review: layout-view; typed GM view
-        const int32_t nb = tilingData.numBatch;
-        const int32_t ns = tilingData.numSlotPerBatch;
+        const int32_t nb = tilingData.numPage;
+        const int32_t ns = tilingData.numBlock;
         const uint64_t keySpan = nb > 0 && ns > 0 ? static_cast<uint64_t>(nb - 1) * keyBlockStride +
                                                         static_cast<uint64_t>(ns - 1) * keySlotStride + HEAD_DIM :
                                                     0;
@@ -179,7 +179,7 @@ public:
         latentGm.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(latentArgs) +
                                      rowBegin * INPUT_DIM, // scalar-review: layout-view; tile base view
                                  rowCount * INPUT_DIM);
-        idxGm.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(indicesArgs) + rowBegin * 2,
+        idxGm.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(cacheIndexArgs) + rowBegin * 2,
                               rowCount * 2); // scalar-review: layout-view; tile base view
         mmWorkspaceGm.SetGlobalBuffer(
             reinterpret_cast<__gm__ bfloat16_t*>(GetUserWorkspace(workspaceArgs)) +
@@ -222,7 +222,7 @@ public:
         LocalTensor<bfloat16_t> x = inQueX.AllocTensor<bfloat16_t>();
         mm.SetWorkspace(mmWorkspaceGm);
         mm.SetTensorA(latentGm, false);
-        mm.SetTensorB(wkGm, true);
+        mm.SetTensorB(wKGm, true);
         if (rowCount < baseM) {
             mm.SetTail(rowCount, HEAD_DIM, INPUT_DIM);
         }
@@ -520,7 +520,7 @@ private:
     TCubeTiling mmTiling;
 
     GlobalTensor<bfloat16_t> latentGm;
-    GlobalTensor<bfloat16_t> wkGm;
+    GlobalTensor<bfloat16_t> wKGm;
     GlobalTensor<NormWeightT> normGm;
     GlobalTensor<float> normGmF32;
     GlobalTensor<float> cosGm;
@@ -530,9 +530,9 @@ private:
     GlobalTensor<half> kvScaleGm;
     GlobalTensor<bfloat16_t> mmWorkspaceGm;
     GM_ADDR latentArgs = nullptr;
-    GM_ADDR indicesArgs = nullptr;
+    GM_ADDR cacheIndexArgs = nullptr;
     GM_ADDR workspaceArgs = nullptr;
-    GM_ADDR normWeightArgs = nullptr;
+    GM_ADDR normWeightKArgs = nullptr;
     int32_t normIsFp32 = 0;
     int32_t totalRows = 0;
     int32_t usedCores = 0;

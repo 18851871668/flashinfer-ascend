@@ -195,14 +195,14 @@ ge::graphStatus TilingForIndexerPrologueKFullFusion(gert::TilingContext* context
                 OP_LOGE(context->GetNodeName(), "unexpected Matmul tiling for full fusion"), return ge::GRAPH_FAILED);
 
     tilingData.set_totalRows(static_cast<int32_t>(tokens));
-    tilingData.set_numBatch(static_cast<int32_t>(nb));
-    tilingData.set_numSlotPerBatch(static_cast<int32_t>(ns));
+    tilingData.set_numPage(static_cast<int32_t>(nb));
+    tilingData.set_numBlock(static_cast<int32_t>(ns));
     tilingData.set_usedCores(usedCores);
     tilingData.set_baseM(baseM);
-    tilingData.set_kCacheBlockStride(keyBlockStride);
-    tilingData.set_kCacheSlotStride(keySlotStride);
-    tilingData.set_kScaleBlockStride(scaleBlockStride);
-    tilingData.set_kScaleSlotStride(scaleSlotStride);
+    tilingData.set_kvCacheBlockStride(keyBlockStride);
+    tilingData.set_kvCacheSlotStride(keySlotStride);
+    tilingData.set_kvScaleBlockStride(scaleBlockStride);
+    tilingData.set_kvScaleSlotStride(scaleSlotStride);
     tilingData.set_eps(*eps);
     tilingData.set_normIsFp32(context->GetInputDesc(2)->GetDataType() == ge::DT_FLOAT ? 1 : 0);
     context->SetBlockDim(usedCores);
