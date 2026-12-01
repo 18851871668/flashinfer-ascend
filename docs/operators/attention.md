@@ -91,7 +91,7 @@ flashinfer.indexer_prologue_k(
 )
 ```
 
-`latent/w_k` 为 BF16 `[T,512]`/`[128,512]`，`norm_weight_k` 为 BF16 或 FP32 `[128]`，RoPE 表为 FP32 `[T,1,1,64]`。INT32 `cache_index[T,2]` 保存 `[block_id,block_offset]`，仅精确 `[-1,-1]` 表示 padding。`kv_cache`/`kv_scale_cache` 分别为 INT8 `[NB,NS,1,128]` 和 FP16 `[NB,NS,1,1]`，使用相同逻辑分页几何，允许独立的非连续 block/slot stride，最后一维必须连续。该入口原地更新 cache、返回 `None`，不提供 `out=`；`T=0` 只做静态检查，不加载 AOT 或启动 kernel。重复有效 slot 不属于已声明的输入域。
+`latent/w_k` 为 BF16 `[T,512]`/`[128,512]`，`norm_weight_k` 为 BF16 或 FP32 `[128]`，RoPE 表为 FP32 `[T,1,1,64]`。INT32 `cache_index[T,2]` 保存 `[block_id,block_offset]`，仅精确 `[-1,-1]` 表示 padding。`kv_cache`/`kv_scale_cache` 分别为 INT8 `[P,B,1,128]` 和 FP16 `[P,B,1,1]`，使用相同逻辑分页几何，允许独立的非连续 block/slot stride，最后一维必须连续。该入口原地更新 cache、返回 `None`，不提供 `out=`；`T=0` 只做静态检查，不加载 AOT 或启动 kernel。重复有效 slot 不属于已声明的输入域。
 
 两个入口的 descriptor 为 `CAPTURE_SAFE`。K 在 capture 时跳过 host slot 值校验，只做静态 shape/dtype/stride 校验；`[-1,-1]` 由 kernel 处理，非法 slot 仍是调用方契约之外。QW 输出分配在 graph pool 内完成。
 

@@ -28,9 +28,8 @@ indexer_prologue_k(
 
 ## 形状与约束
 
-- `kv_cache` 与 `kv_scale_cache` 使用相同的逻辑分页几何 `[NB, NS]`：同一个 `(block, slot)` 同时定位两份 cache；不要求共享 storage/alias，二者 stride 可独立。`kv_cache` 最后一维 128，`kv_scale_cache` 最后一维 1。
-- 两个 cache 的第 0/1 维 stride 可以独立非连续；最后一维必须连续。block/slot 布局必须保证不同 slot 的物理区间不重叠。
-- `cache_index` 中 `(-1, -1)` 表示跳过该 token；其余地址必须落在 `[NB, NS]` 内。重复有效 slot 不在支持输入域内。
+- `kv_cache` 与 `kv_scale_cache` 的第 0/1 维 stride 可以独立非连续；最后一维必须连续。block/slot 布局必须保证不同 slot 的物理区间不重叠。
+- `cache_index` 中 `(-1, -1)` 表示跳过该 token；其余地址必须落在 `[P, B]` 内。重复有效 slot 不在支持输入域内。
 - descriptor 为 `CAPTURE_SAFE`；capture 时跳过 host slot 值校验，只做静态 shape/dtype/stride 校验，`[-1,-1]` 由 kernel 处理。非法 slot 仍属于调用方契约之外。
 
 ## 功能说明
@@ -56,8 +55,8 @@ return None
 | `rope_sin` | `[T, 1, 1, 64]` | FP32 | ND | partial RoPE sin |
 | `rope_cos` | `[T, 1, 1, 64]` | FP32 | ND | partial RoPE cos |
 | `cache_index` | `[T, 2]` | INT32 | ND | 每行 `(block, slot)`；`(-1,-1)` 跳过 |
-| `kv_cache` | `[NB, NS, 1, 128]` | INT8 | ND | 分页 K data cache，原地更新 |
-| `kv_scale_cache` | `[NB, NS, 1, 1]` | FP16 | ND | 每行 scale cache，原地更新 |
+| `kv_cache` | `[P, B, 1, 128]` | INT8 | ND | 分页 K data cache，原地更新 |
+| `kv_scale_cache` | `[P, B, 1, 1]` | FP16 | ND | 每行 scale cache，原地更新 |
 
 ### 输出
 
@@ -67,4 +66,4 @@ return None
 
 | 属性 | 类型 | 默认值 | 约束 |
 | --- | --- | --- | --- |
-| `norm_eps` | float | `1e-6` | 有限正数，binary32 收窄后仍为正 |
+| `norm_eps` | float | `1e-6` | - |
