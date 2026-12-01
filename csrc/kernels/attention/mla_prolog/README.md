@@ -32,16 +32,6 @@ q, qr = mla_prolog(
 
 ## 形状与约束
 
-- `x` 必须是 2 维 `[T, 5120]`、BF16、ND、contiguous；`T ∈ [1, 65536]`。
-  单次调用的 workspace 约按 `21.5 KB/token` 增长（3 份 split partial），
-  `T` 的实际上限由可用 HBM 决定。
-- `rope_sin` / `rope_cos` 的第一维必须等于 `T`，且每行相邻偶奇值相等
-  （interleaved RoPE）。
-- `cache_index` 第一维必须等于 `T`，单次调用内 `(page, row)` 必须唯一；
-  未寻址的 cache 行保持原值。
-- `kv_cache` 是 `[P, B, 1, 512]`：页数 `P` 和每页槽位数 `B` 都由调用方决定
-  （正整数），第三维固定为 1，只有最后一维（KV latent 宽度）固定为 512。
-  `cache_index` 的 `page` 必须落在 `[0, P)`、`row` 落在 `[0, B)`。
 - 固定维度：
 
   - `HIDDEN = 5120`
@@ -87,7 +77,7 @@ mla_prolog(x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
 | `rope_sin` | `[T, 1, 1, 64]` | FP32 | ND | partial RoPE sin |
 | `rope_cos` | `[T, 1, 1, 64]` | FP32 | ND | partial RoPE cos |
 | `cache_index` | `[T, 2]` | INT32 | ND | 每行 `(page, row)`，page ∈ [0,P)，row ∈ [0,B) |
-| `kv_cache` | `[P, B, 1, 512]` | BF16 | ND | 分页 KV cache，`P`/`B` 由调用方定，按 `cache_index` 原地写 |
+| `kv_cache` | `[P, B, 1, 512]` | BF16 | ND | 分页 KV cache |
 | `w_qb_scale` | `[q_head_num*512]` | BF16 | ND | INT8 权重的 per-output-channel 反量化 scale |
 
 
