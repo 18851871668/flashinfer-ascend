@@ -24,7 +24,7 @@ def test_t0_is_a_noop_without_aot(npu_runtime, monkeypatch):
     key = torch.zeros(2, 2, 1, 128, dtype=torch.int8).npu()
     scale = torch.zeros(2, 2, 1, 1, dtype=torch.float16).npu()
     before = key.cpu().clone(), scale.cpu().clone()
-    assert flashinfer.indexer_prologue_k(latent, wk, norm, cos, sin, indices, key, scale) is None
+    assert flashinfer.indexer_prologue_k(latent, wk, norm, sin, cos, indices, key, scale) is None
     assert torch.equal(key.cpu(), before[0]) and torch.equal(scale.cpu(), before[1])
 
 
@@ -36,7 +36,7 @@ def test_invalid_slots_fail_before_dispatch(npu_runtime, indices):
     with pytest.raises(ValueError, match="indices"):
         flashinfer.indexer_prologue_k(
             cpu["latent"].npu(), cpu["wk"].npu(), cpu["norm_weight"].npu(),
-            cpu["rope_cos"].npu(), cpu["rope_sin"].npu(), cpu["indices"].npu(),
+            cpu["rope_sin"].npu(), cpu["rope_cos"].npu(), cpu["indices"].npu(),
             cpu["k_cache"].npu(), cpu["k_scale_cache"].npu())
 
 
@@ -55,7 +55,7 @@ def test_direct_torch_t0_returns_none_without_aot(npu_runtime, monkeypatch):
     key = torch.zeros(2, 2, 1, 128, dtype=torch.int8).npu()
     scale = torch.zeros(2, 2, 1, 1, dtype=torch.float16).npu()
     assert torch.ops.flashinfer.indexer_prologue_k(
-        latent, wk, norm, cos, sin, indices, key, scale, 1e-6) is None
+        latent, wk, norm, sin, cos, indices, key, scale, 1e-6) is None
 
 
 @pytest.mark.parametrize("indices", [(-2, 1), (-1, 0), (0, -1), (99, 0)])
@@ -67,7 +67,7 @@ def test_direct_torch_rejects_invalid_slots(npu_runtime, indices):
     with pytest.raises(ValueError, match="indices"):
         torch.ops.flashinfer.indexer_prologue_k(
             cpu["latent"].npu(), cpu["wk"].npu(), cpu["norm_weight"].npu(),
-            cpu["rope_cos"].npu(), cpu["rope_sin"].npu(),
+            cpu["rope_sin"].npu(), cpu["rope_cos"].npu(),
             torch.tensor([indices], dtype=torch.int32).npu(),
             cpu["k_cache"].npu(), cpu["k_scale_cache"].npu(), 1e-6)
 
@@ -78,7 +78,7 @@ def test_direct_torch_graph_capture_replay(npu_runtime):
     ensure_registered()
     cpu, _ = cases.make_inputs(torch, tokens=4)
     args = [cpu[name].npu() for name in (
-        "latent", "wk", "norm_weight", "rope_cos", "rope_sin", "indices",
+        "latent", "wk", "norm_weight", "rope_sin", "rope_cos", "indices",
         "k_cache", "k_scale_cache")]
     torch.ops.flashinfer.indexer_prologue_k(*args, 1e-6)
     torch.npu.synchronize(0)

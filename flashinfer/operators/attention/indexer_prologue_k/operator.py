@@ -5,15 +5,15 @@ from flashinfer.operators import OperatorDefinition
 OP = "attention.indexer_prologue_k"
 
 K_TORCH_SCHEMA = (
-    "(Tensor latent, Tensor wk, Tensor norm_weight, Tensor rope_cos, Tensor rope_sin, "
-    "Tensor indices, Tensor(a!) k_cache, Tensor(b!) k_scale_cache, "
+    "(Tensor latent, Tensor w_k, Tensor norm_weight_k, Tensor rope_sin, Tensor rope_cos, "
+    "Tensor cache_index, Tensor(a!) kv_cache, Tensor(b!) kv_scale_cache, "
     "float norm_eps=1e-06) -> ()"
 )
-K_MUTATES_ARGS = ("k_cache", "k_scale_cache")
+K_MUTATES_ARGS = ("kv_cache", "kv_scale_cache")
 
 
-def _dispatch(latent, wk, norm_weight, rope_cos, rope_sin, indices,
-              k_cache, k_scale_cache, norm_eps=1e-6):
+def _dispatch(latent, w_k, norm_weight_k, rope_sin, rope_cos, cache_index,
+              kv_cache, kv_scale_cache, norm_eps=1e-6):
     """Dispatch the exact native 10-Tensor ABI with exact cache aliases."""
     import torch
     from flashinfer.runtime import InferenceSpec, build_signature, current_hardware, dispatch
@@ -24,21 +24,21 @@ def _dispatch(latent, wk, norm_weight, rope_cos, rope_sin, indices,
     )
 
     tokens = validate_indexer_prologue_k_call(
-        latent, wk, norm_weight, rope_cos, rope_sin, indices,
-        k_cache, k_scale_cache, norm_eps)
+        latent, w_k, norm_weight_k, rope_cos, rope_sin, cache_index,
+        kv_cache, kv_scale_cache, norm_eps)
     if tokens is None:
         return None
     cos_view = _ensure_nd(rope_cos.view(tokens, 64), "rope_cos")
     sin_view = _ensure_nd(rope_sin.view(tokens, 64), "rope_sin")
-    k_cache = _ensure_nd(k_cache, "k_cache")
-    k_scale_cache = _ensure_nd(k_scale_cache, "k_scale_cache")
-    tensors = (latent, wk, norm_weight, cos_view, sin_view, indices,
-               k_cache, k_scale_cache, k_cache, k_scale_cache)
+    kv_cache = _ensure_nd(kv_cache, "kv_cache")
+    kv_scale_cache = _ensure_nd(kv_scale_cache, "kv_scale_cache")
+    tensors = (latent, w_k, norm_weight_k, cos_view, sin_view, cache_index,
+               kv_cache, kv_scale_cache, kv_cache, kv_scale_cache)
     signature = build_signature(
         OP, tensors,
         specializations={
             "tensor_contract": "supported",
-            "norm.weight_dtype": str(norm_weight.dtype).removeprefix("torch."),
+            "norm.weight_dtype": str(norm_weight_k.dtype).removeprefix("torch."),
             "attribute.norm_eps": str(float(norm_eps)),
         },
         inference=InferenceSpec(
@@ -50,13 +50,13 @@ def _dispatch(latent, wk, norm_weight, rope_cos, rope_sin, indices,
     return run_selected(decision.kernel_id, *tensors, norm_eps=float(norm_eps))
 
 
-def _meta(latent, wk, norm_weight, rope_cos, rope_sin, indices,
-          k_cache, k_scale_cache, norm_eps=1e-6):
+def _meta(latent, w_k, norm_weight_k, rope_sin, rope_cos, cache_index,
+          kv_cache, kv_scale_cache, norm_eps=1e-6):
     from flashinfer.attention.indexer_prologue import validate_indexer_prologue_k_static
 
     validate_indexer_prologue_k_static(
-        latent, wk, norm_weight, rope_cos, rope_sin, indices, k_cache, k_scale_cache,
-        norm_eps, check_device=False)
+        latent, w_k, norm_weight_k, rope_cos, rope_sin, cache_index, kv_cache,
+        kv_scale_cache, norm_eps, check_device=False)
     return None
 
 

@@ -8,34 +8,6 @@ DIM_Q = 32 * 128
 DIM_QR = 1280
 
 
-def prepare_indexer_prologue_qw_weight(wqb):
-    """Dynamically quantize a BF16 weight and publish its INT8 NZ/scale pair.
-
-    ``wqb`` is the public BF16 ``[4096,1280]`` weight. The returned NZ tensor is
-    the transposed logical ``[1280,4096]`` INT8 weight in physical
-    ``FRACTAL_NZ``; the returned FP32 ``[4096]`` scale is the per-channel
-    DynamicQuant scale. No result is cached or reused implicitly.
-    """
-    import torch
-    import torch_npu
-
-    if not isinstance(wqb, torch.Tensor):
-        raise TypeError("wqb must be a torch.Tensor")
-    if str(wqb.dtype).removeprefix("torch.") != "bfloat16":
-        raise ValueError("wqb must be bfloat16")
-    if tuple(wqb.shape) != (DIM_Q, DIM_QR):
-        raise ValueError("wqb must have shape (4096, 1280)")
-    if wqb.device.type != torch._C._get_privateuse1_backend_name():
-        raise ValueError("wqb must be an NPU tensor")
-    if not wqb.is_contiguous() or torch_npu.get_npu_format(wqb) != 2:
-        raise ValueError("wqb must be contiguous physical ND")
-    weight_q, weight_scale = torch_npu.npu_dynamic_quant(wqb, dst_type=torch.int8)
-    weight_nz = torch_npu.npu_format_cast(weight_q.t().contiguous(), 29)
-    if torch_npu.get_npu_format(weight_nz) != 29:
-        raise RuntimeError("weight preparation did not produce FRACTAL_NZ")
-    return weight_nz, weight_scale
-
-
 K_CACHE_LAST_DIM = 128
 K_ROPE_DIM = 64
 
@@ -188,8 +160,8 @@ def validate_indexer_prologue_k_call(
 
 
 def indexer_prologue_k(
-        latent, wk, norm_weight, rope_cos, rope_sin, indices, k_cache,
-        k_scale_cache, norm_eps=1e-6, kernel_id=None, backend=None):
+        latent, w_k, norm_weight_k, rope_sin, rope_cos, cache_index, kv_cache,
+        kv_scale_cache, norm_eps=1e-6, kernel_id=None, backend=None):
     """Mutate caller-owned K/scale caches in place; return None.
 
     ``T=0`` performs only static checks and returns without touching the AOT
@@ -204,8 +176,8 @@ def indexer_prologue_k(
     # hints are accepted for ABI compatibility and intentionally unused.
     del kernel_id, backend
     tokens = validate_indexer_prologue_k_static(
-        latent, wk, norm_weight, rope_cos, rope_sin, indices, k_cache,
-        k_scale_cache, norm_eps)[0]
+        latent, w_k, norm_weight_k, rope_cos, rope_sin, cache_index, kv_cache,
+        kv_scale_cache, norm_eps)[0]
     if tokens == 0:
         return None
     from flashinfer.aclnn._ops import ensure_registered
@@ -213,6 +185,6 @@ def indexer_prologue_k(
     # The direct dispatch repeats the static/T0/graph/slot contract and owns
     # the no-copy ND relabel, so both entry paths cannot drift.
     torch.ops.flashinfer.indexer_prologue_k(
-        latent, wk, norm_weight, rope_cos, rope_sin, indices,
-        k_cache, k_scale_cache, float(norm_eps))
+        latent, w_k, norm_weight_k, rope_sin, rope_cos, cache_index,
+        kv_cache, kv_scale_cache, float(norm_eps))
     return None

@@ -33,8 +33,9 @@ def arguments(tokens=3, blocks=4, slots=5, cache_strides=None):
                            (key_stride, slot_stride, 128, 1), 3)
     scale = torch.as_strided(scale_storage, (blocks, slots, 1, 1),
                              (scale_block_stride, scale_slot_stride, 1, 1), 2)
-    return dict(latent=latent, wk=wk, norm_weight=norm, rope_cos=cos, rope_sin=sin,
-                indices=indices, k_cache=key, k_scale_cache=scale)
+    return dict(latent=latent, w_k=wk, norm_weight_k=norm, rope_sin=sin,
+                rope_cos=cos, cache_index=indices, kv_cache=key,
+                kv_scale_cache=scale)
 
 
 def test_exports_and_mutation_schema():
@@ -45,10 +46,10 @@ def test_exports_and_mutation_schema():
     signature = OPERATOR.torch_schema()[0] if OPERATOR.schema else None
     from flashinfer.operators.attention.indexer_prologue_k.operator import torch_declarations
     declaration = torch_declarations()[0]
-    assert "Tensor(a!) k_cache" in declaration.schema
-    assert "Tensor(b!) k_scale_cache" in declaration.schema
+    assert "Tensor(a!) kv_cache" in declaration.schema
+    assert "Tensor(b!) kv_scale_cache" in declaration.schema
     assert declaration.schema.endswith("-> ()")
-    assert declaration.mutates_args == ("k_cache", "k_scale_cache")
+    assert declaration.mutates_args == ("kv_cache", "kv_scale_cache")
 
 
 def test_fake_tensor_returns_none_without_reading_slots():
@@ -61,35 +62,36 @@ def test_fake_tensor_returns_none_without_reading_slots():
         fake = {name: torch.empty(tuple(tensor.shape), dtype=tensor.dtype)
                 for name, tensor in args.items()}
         assert torch.ops.flashinfer.indexer_prologue_k(
-            fake["latent"], fake["wk"], fake["norm_weight"], fake["rope_cos"],
-            fake["rope_sin"], fake["indices"], fake["k_cache"], fake["k_scale_cache"]) is None
+            fake["latent"], fake["w_k"], fake["norm_weight_k"], fake["rope_sin"],
+            fake["rope_cos"], fake["cache_index"], fake["kv_cache"],
+            fake["kv_scale_cache"]) is None
 
 
 def test_static_contract_accepts_strided_caches_and_rejects_bad_geometry():
     args = arguments()
     tokens, blocks, slots = validate_indexer_prologue_k_static(
-        args["latent"], args["wk"], args["norm_weight"], args["rope_cos"],
-        args["rope_sin"], args["indices"], args["k_cache"], args["k_scale_cache"], 1e-6,
+        args["latent"], args["w_k"], args["norm_weight_k"], args["rope_cos"],
+        args["rope_sin"], args["cache_index"], args["kv_cache"], args["kv_scale_cache"], 1e-6,
         check_device=False)
     assert (tokens, blocks, slots) == (3, 4, 5)
     with pytest.raises(ValueError, match="contiguous last axis"):
         bad = torch.as_strided(torch.zeros(8192, dtype=torch.int8),
                                (4, 5, 1, 128), (647, 129, 128, 2), 3)
         validate_indexer_prologue_k_static(
-            args["latent"], args["wk"], args["norm_weight"], args["rope_cos"],
-            args["rope_sin"], args["indices"], bad, args["k_scale_cache"], 1e-6,
+            args["latent"], args["w_k"], args["norm_weight_k"], args["rope_cos"],
+            args["rope_sin"], args["cache_index"], bad, args["kv_scale_cache"], 1e-6,
             check_device=False)
     with pytest.raises(ValueError, match="positive strides on non-singleton"):
         bad = torch.as_strided(torch.zeros(8192, dtype=torch.int8),
                                (4, 5, 1, 128), (0, 128, 128, 1), 3)
         validate_indexer_prologue_k_static(
-            args["latent"], args["wk"], args["norm_weight"], args["rope_cos"],
-            args["rope_sin"], args["indices"], bad, args["k_scale_cache"], 1e-6,
+            args["latent"], args["w_k"], args["norm_weight_k"], args["rope_cos"],
+            args["rope_sin"], args["cache_index"], bad, args["kv_scale_cache"], 1e-6,
             check_device=False)
     with pytest.raises(ValueError, match="norm_eps"):
         validate_indexer_prologue_k_static(
-            args["latent"], args["wk"], args["norm_weight"], args["rope_cos"],
-            args["rope_sin"], args["indices"], args["k_cache"], args["k_scale_cache"], 0.0,
+            args["latent"], args["w_k"], args["norm_weight_k"], args["rope_cos"],
+            args["rope_sin"], args["cache_index"], args["kv_cache"], args["kv_scale_cache"], 0.0,
             check_device=False)
 
 
@@ -100,14 +102,14 @@ def test_singleton_zero_stride_is_accepted_and_non_singleton_zero_is_rejected():
     scale = torch.as_strided(torch.zeros(8, dtype=torch.float16), (1, 1, 1, 1),
                              (0, 0, 1, 1), 0)
     validate_indexer_prologue_k_static(
-        args["latent"][:1], args["wk"], args["norm_weight"], args["rope_cos"][:1],
+        args["latent"][:1], args["w_k"], args["norm_weight_k"], args["rope_cos"][:1],
         args["rope_sin"][:1], torch.zeros(1, 2, dtype=torch.int32), key, scale,
         1e-6, check_device=False)
     bad = torch.as_strided(torch.zeros(512, dtype=torch.int8), (2, 1, 1, 128),
                            (0, 0, 128, 1), 0)
     with pytest.raises(ValueError, match="non-singleton"):
         validate_indexer_prologue_k_static(
-            args["latent"][:1], args["wk"], args["norm_weight"], args["rope_cos"][:1],
+            args["latent"][:1], args["w_k"], args["norm_weight_k"], args["rope_cos"][:1],
             args["rope_sin"][:1], torch.zeros(1, 2, dtype=torch.int32), bad, scale,
             1e-6, check_device=False)
 
@@ -161,8 +163,8 @@ def test_overlapping_slot_geometry_is_rejected_without_indices_uniqueness():
                                    (4, 5, 1, 128), (256, 1, 128, 1), 0)
     with pytest.raises(ValueError, match="overlap distinct physical slots"):
         validate_indexer_prologue_k_static(
-            args["latent"], args["wk"], args["norm_weight"], args["rope_cos"],
-            args["rope_sin"], args["indices"], overlapping, args["k_scale_cache"],
+            args["latent"], args["w_k"], args["norm_weight_k"], args["rope_cos"],
+            args["rope_sin"], args["cache_index"], overlapping, args["kv_scale_cache"],
             1e-6, check_device=False)
     # Duplicate indices remain outside the uniqueness contract: only padding
     # and bounds are validated.
@@ -175,8 +177,8 @@ def test_norm_eps_must_remain_positive_after_binary32_narrowing(eps):
     args = arguments()
     with pytest.raises(ValueError, match="norm_eps"):
         validate_indexer_prologue_k_static(
-            args["latent"], args["wk"], args["norm_weight"], args["rope_cos"],
-            args["rope_sin"], args["indices"], args["k_cache"], args["k_scale_cache"],
+            args["latent"], args["w_k"], args["norm_weight_k"], args["rope_cos"],
+            args["rope_sin"], args["cache_index"], args["kv_cache"], args["kv_scale_cache"],
             eps, check_device=False)
 
 
@@ -192,7 +194,9 @@ def test_native_declaration_has_exact_alias_pairs_and_no_graph_claim():
     recipe = load_contract(KERNEL_ID)[1]
     assert recipe.tensor_parameter_names[-2:] == ("k_cache_out", "k_scale_cache_out")
     assert recipe.alias_pairs == ((6, 8), (7, 9))
-    assert IMPLEMENTATION.bind().graph_capability is GraphCapability.NOT_CAPTURABLE
+    bound = IMPLEMENTATION.bind()
+    assert bound.graph_capability is GraphCapability.CAPTURE_SAFE
+    assert bound.graph_replay is not None
 
 
 def test_build_tables_never_write_past_the_128_entry_buffer():
@@ -210,7 +214,7 @@ def test_declared_torch_schema_is_detected_as_void_mutation():
 
     declaration = torch_declarations()[0]
     assert declaration.schema == OPERATOR.torch_declarations()[0].schema
-    assert declaration.mutates_args == ("k_cache", "k_scale_cache")
+    assert declaration.mutates_args == ("kv_cache", "kv_scale_cache")
     assert is_void_mutation(OPERATOR, k_cases)
 
 
@@ -232,7 +236,7 @@ def test_rich_capability_fingerprint_covers_torch_schema_and_mutation_set():
     changed_schema = replace(OPERATOR, torch_declarations=declaration(
         original.schema.replace("Tensor latent", "Tensor latent_changed"), original.mutates_args))
     changed_mutation = replace(OPERATOR, torch_declarations=declaration(
-        original.schema, ("k_cache",)))
+        original.schema, ("kv_cache",)))
     assert direct_operator_binding(changed_schema, descriptor.capability, "ascendc",
                                    descriptor.kernel_id).profile_fingerprint != base.profile_fingerprint
     assert direct_operator_binding(changed_mutation, descriptor.capability, "ascendc",

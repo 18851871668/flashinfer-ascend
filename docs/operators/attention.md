@@ -76,38 +76,24 @@ Dense QW 接口为：
 
 ```python
 q, q_scale, w = flashinfer.indexer_prologue_qw(
-    x, qr, wqb, ww, rope_sin, rope_cos, softmax_scale=128 ** -0.5,
+    x, qr, w_qb, w_w, rope_sin, rope_cos, softmax_scale=128 ** -0.5,
 )
 ```
 
-`x[T,5120]`、`qr[T,1280]`、`wqb[4096,1280]`、`ww[32,5120]` 为连续 BF16 ND；RoPE 表为 FP32 `[T,64]`。返回 INT8 `q[T,32,128]`、FP16 `q_scale/w[T,32]`。activation/weight DynamicQuant、量化矩阵乘、RoPE、W projection 和 query quantization 均在同一次 mixed launch 内完成；dense 不缓存 weight preparation。
-
-调用方已持有量化权重时使用同一入口并设置 `prequantized=True`：
-
-```python
-wqb_nz, wqb_scale = flashinfer.prepare_indexer_prologue_qw_weight(wqb)
-q, q_scale, w = flashinfer.indexer_prologue_qw(
-    x, qr, wqb_nz, ww, rope_sin, rope_cos,
-    softmax_scale=128 ** -0.5,
-    wqb_scale=wqb_scale,
-    prequantized=True,
-)
-```
-
-`wqb_nz` 是逻辑 `[1280,4096]` 的 INT8 FRACTAL_NZ，`wqb_scale` 是 FP32 `[4096]`。helper 是显式、无缓存的普通调用；forward 不做隐藏 weight 转换。QW 入口支持 `out=`，并返回调用方提供的原输出对象。
+`x[T,5120]`、`qr[T,1280]`、`w_qb[4096,1280]`、`w_w[32,5120]` 为连续 BF16 ND；RoPE 表为 FP32 `[T,64]`。返回 INT8 `q[T,32,128]`、FP16 `q_scale/w[T,32]`。activation/weight DynamicQuant、量化矩阵乘、RoPE、W projection 和 query quantization 均在同一次 mixed launch 内完成。
 
 K 的 rich mutation 接口为：
 
 ```python
 flashinfer.indexer_prologue_k(
-    latent, wk, norm_weight, rope_cos, rope_sin, indices,
-    k_cache, k_scale_cache, norm_eps=1e-6,
+    latent, w_k, norm_weight_k, rope_sin, rope_cos, cache_index,
+    kv_cache, kv_scale_cache, norm_eps=1e-6,
 )
 ```
 
-`latent/wk` 为 BF16 `[T,512]`/`[128,512]`，`norm_weight` 为 BF16 或 FP32 `[128]`，RoPE 表为 FP32 `[T,1,1,64]`。INT32 `indices[T,2]` 保存 `[block_id,block_offset]`，仅精确 `[-1,-1]` 表示 padding。`k_cache`/`k_scale_cache` 分别为 INT8 `[NB,NS,1,128]` 和 FP16 `[NB,NS,1,1]`，允许独立的非连续 block/slot stride，最后一维必须连续。该入口原地更新 cache、返回 `None`，不提供 `out=`；`T=0` 只做静态检查，不加载 AOT 或启动 kernel。重复有效 slot 不属于已声明的输入域。
+`latent/w_k` 为 BF16 `[T,512]`/`[128,512]`，`norm_weight_k` 为 BF16 或 FP32 `[128]`，RoPE 表为 FP32 `[T,1,1,64]`。INT32 `cache_index[T,2]` 保存 `[block_id,block_offset]`，仅精确 `[-1,-1]` 表示 padding。`kv_cache`/`kv_scale_cache` 分别为 INT8 `[NB,NS,1,128]` 和 FP16 `[NB,NS,1,1]`，使用相同逻辑分页几何，允许独立的非连续 block/slot stride，最后一维必须连续。该入口原地更新 cache、返回 `None`，不提供 `out=`；`T=0` 只做静态检查，不加载 AOT 或启动 kernel。重复有效 slot 不属于已声明的输入域。
 
-两个入口的 descriptor 为 `CAPTURE_SAFE`。K 在 capture 时跳过 host slot 值校验，只做静态 shape/dtype/stride 校验；`[-1,-1]` 由 kernel 处理，非法 slot 仍是调用方契约之外。QW 的 dense/prequantized 共用 capture-safe 声明，输出分配在 graph pool 内完成。
+两个入口的 descriptor 为 `CAPTURE_SAFE`。K 在 capture 时跳过 host slot 值校验，只做静态 shape/dtype/stride 校验；`[-1,-1]` 由 kernel 处理，非法 slot 仍是调用方契约之外。QW 输出分配在 graph pool 内完成。
 
 ## 支持与缺口
 
