@@ -33,7 +33,7 @@ constexpr uint32_t X_ELEMS = 5120;
 constexpr uint64_t TILING_KEY = 0;
 constexpr int64_t DQ_ROWS_PER_TILE = 4;
 
-bool GenerateQTiling(IndexerPrologueQWFullFusionTilingData& data, bool dense)
+bool GenerateQTiling(IndexerPrologueQWFullFusionTilingData& data)
 {
     optiling::TCubeTiling tilingData;
     auto platform = platform_ascendc::PlatformAscendCManager::GetInstance();
@@ -44,13 +44,8 @@ bool GenerateQTiling(IndexerPrologueQWFullFusionTilingData& data, bool dense)
     tilingApi.SetDim(1);
     tilingApi.SetAType(matmul_tiling::TPosition::GM, matmul_tiling::CubeFormat::ND, matmul_tiling::DataType::DT_INT8,
                        false);
-    if (dense) {
-        tilingApi.SetBType(matmul_tiling::TPosition::GM, matmul_tiling::CubeFormat::ND,
-                           matmul_tiling::DataType::DT_INT8, true);
-    } else {
-        tilingApi.SetBType(matmul_tiling::TPosition::GM, matmul_tiling::CubeFormat::NZ,
-                           matmul_tiling::DataType::DT_INT8, false);
-    }
+    tilingApi.SetBType(matmul_tiling::TPosition::GM, matmul_tiling::CubeFormat::ND,
+                       matmul_tiling::DataType::DT_INT8, true);
     tilingApi.SetCType(matmul_tiling::TPosition::GM, matmul_tiling::CubeFormat::ND, matmul_tiling::DataType::DT_INT32);
     tilingApi.SetBias(false);
     tilingApi.SetOrgShape(BEST_BASE_M, data.get_n(), data.get_k());
@@ -158,15 +153,13 @@ bool IsFlatPublicStorageShape(const gert::Shape& actual, const std::vector<int64
     return actual.GetDim(0) == elements;
 }
 
-bool IsWeightStorageShape(const gert::Shape& actual, const std::vector<int64_t>& expected, size_t inputIndex,
-                          bool dense)
+bool IsWeightStorageShape(const gert::Shape& actual, const std::vector<int64_t>& expected, size_t inputIndex)
 {
-    // The public executor flattens dense non-token weights, while caller-owned
-    // Prequantized NZ weights expose their physical multi-dimensional NZ shape.
+    // The public executor flattens dense non-token weights.
     if (inputIndex != 2 && inputIndex != 3 && inputIndex != 8) {
         return false;
     }
-    if (expected.empty() || (dense && actual.GetDimNum() != 1)) {
+    if (expected.empty() || actual.GetDimNum() != 1) {
         return false;
     }
     int64_t elements = 1;
@@ -176,10 +169,10 @@ bool IsWeightStorageShape(const gert::Shape& actual, const std::vector<int64_t>&
     return actual.GetDimNum() > 0 && actual.GetShapeSize() == elements;
 }
 
-bool CheckQWTensorShapes(gert::TilingContext* context, int64_t tokens, bool dense)
+bool CheckQWTensorShapes(gert::TilingContext* context, int64_t tokens)
 {
-    const int64_t weightRows = dense ? Q_ELEMS : K_ELEMS;
-    const int64_t weightCols = dense ? K_ELEMS : Q_ELEMS;
+    const int64_t weightRows = Q_ELEMS;
+    const int64_t weightCols = K_ELEMS;
     struct InputExpectation {
         size_t index;
         const char* name;
@@ -189,12 +182,12 @@ bool CheckQWTensorShapes(gert::TilingContext* context, int64_t tokens, bool dens
         {0, "qr", {tokens, K_ELEMS}},
         {1, "activation_q", {tokens, K_ELEMS}},
         {2, "weight_q", {weightRows, weightCols}},
-        {3, "wqb", {weightRows, weightCols}},
+        {3, "w_qb", {weightRows, weightCols}},
         {4, "weight_scale", {Q_ELEMS}},
         {5, "activation_scale", {tokens}},
         {6, "qb", {tokens, Q_ELEMS}},
         {7, "x", {tokens, X_ELEMS}},
-        {8, "ww", {W_ELEMS, X_ELEMS}},
+        {8, "w_w", {W_ELEMS, X_ELEMS}},
         {9, "wb", {tokens, W_ELEMS}},
         {10, "rope_sin", {tokens, 64}},
         {11, "rope_cos", {tokens, 64}},
@@ -204,15 +197,12 @@ bool CheckQWTensorShapes(gert::TilingContext* context, int64_t tokens, bool dens
         const bool exactShape = shape != nullptr && ShapeEquals(shape->GetShape(), expected.dims) &&
                                 ShapeEquals(shape->GetOriginShape(), expected.dims) &&
                                 ShapeEquals(shape->GetStorageShape(), expected.dims);
-        // Prequantized NZ weights must carry the exact logical [1280,4096]
-        // orientation. Flat/numel-only acceptance belonged to the public
-        // executor path and cannot distinguish a transposed NZ backing.
-        const bool publicFlat = shape != nullptr && (dense || expected.index == 8) &&
+        const bool publicFlat = shape != nullptr &&
                                 (IsFlatPublicStorageShape(shape->GetShape(), expected.dims) ||
                                  IsFlatPublicStorageShape(shape->GetStorageShape(), expected.dims));
-        const bool weightStorage = shape != nullptr && (dense || expected.index == 8) &&
+        const bool weightStorage = shape != nullptr &&
                                    IsWeightStorageShape(shape->GetStorageShape(), expected.dims,
-                                                        expected.index, dense);
+                                                        expected.index);
         if (!exactShape && !publicFlat && !weightStorage) {
             OP_LOGE(context->GetNodeName(),
                     "%s shape is inconsistent with qb.T=%lld and the QW contract: logical=%s origin=%s storage=%s "
@@ -238,11 +228,11 @@ bool CheckQWTensorShapes(gert::TilingContext* context, int64_t tokens, bool dens
     return true;
 }
 
-static uint32_t ChooseQBlockDim(uint32_t taskBlocks, uint64_t coreNum, bool dense, uint32_t tokens)
+static uint32_t ChooseQBlockDim(uint32_t taskBlocks, uint64_t coreNum, uint32_t tokens)
 {
     const uint32_t cores = static_cast<uint32_t>(coreNum);
     const uint32_t taskCoreNum = std::min<uint32_t>(taskBlocks, cores);
-    if (dense && tokens <= BEST_BASE_M) {
+    if (tokens <= BEST_BASE_M) {
         return cores;
     }
     if (taskBlocks <= cores || taskBlocks % taskCoreNum == 0) {
@@ -271,18 +261,11 @@ ge::graphStatus TilingForQW(gert::TilingContext* context)
     OP_CHECK_IF(qb.GetDimNum() != 2 || qb.GetDim(1) != Q_ELEMS || qb.GetDim(0) < 1,
                 OP_LOGE(context->GetNodeName(), "qb must be [T,4096] with T>=1"), return ge::GRAPH_FAILED);
     const uint32_t tokens = static_cast<uint32_t>(qb.GetDim(0));
-    const auto* wqbDesc = context->GetInputDesc(3);
-    OP_CHECK_NULL_WITH_CONTEXT(context, wqbDesc);
-    const bool dense = wqbDesc->GetDataType() == ge::DT_BF16;
-    if (!dense) {
-        const auto* weightQDesc = context->GetInputDesc(2);
-        OP_CHECK_NULL_WITH_CONTEXT(context, weightQDesc);
-        OP_CHECK_IF(weightQDesc->GetStorageFormat() != ge::FORMAT_FRACTAL_NZ ||
-                        wqbDesc->GetStorageFormat() != ge::FORMAT_FRACTAL_NZ,
-                    OP_LOGE(context->GetNodeName(), "Prequantized weight_q/wqb must use physical FRACTAL_NZ"),
-                    return ge::GRAPH_FAILED);
-    }
-    OP_CHECK_IF(!CheckQWTensorShapes(context, tokens, dense),
+    const auto* wQbDesc = context->GetInputDesc(3);
+    OP_CHECK_NULL_WITH_CONTEXT(context, wQbDesc);
+    OP_CHECK_IF(wQbDesc->GetDataType() != ge::DT_BF16,
+                OP_LOGE(context->GetNodeName(), "w_qb must be BF16"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(!CheckQWTensorShapes(context, tokens),
                 OP_LOGE(context->GetNodeName(), "QW input/output shape cross-validation failed"),
                 return ge::GRAPH_FAILED);
     const auto* attrs = context->GetAttrs();
@@ -318,7 +301,7 @@ ge::graphStatus TilingForQW(gert::TilingContext* context)
     data.set_wScale(*wScale);
     const uint32_t taskBlocks =
         ((tokens + BEST_BASE_M - 1) / BEST_BASE_M) * ((Q_ELEMS + BEST_BASE_N - 1) / BEST_BASE_N);
-    const uint32_t blockDim = ChooseQBlockDim(taskBlocks, coreNum, dense, tokens);
+    const uint32_t blockDim = ChooseQBlockDim(taskBlocks, coreNum, tokens);
     const uint32_t wCoreNum = std::min(blockDim, taskBlocks);
     data.set_coreNum(blockDim);
 
@@ -340,8 +323,8 @@ ge::graphStatus TilingForQW(gert::TilingContext* context)
                 return ge::GRAPH_FAILED);
     data.set_dqReduceTmpBytes(rmMin);
     data.set_dqBroadcastTmpBytes(bcMin);
-    data.set_denseLayout(dense ? 1 : 0);
-    OP_CHECK_IF(!GenerateQTiling(data, dense), OP_LOGE(context->GetNodeName(), "failed to generate Q cube tiling"),
+    data.set_denseLayout(1);
+    OP_CHECK_IF(!GenerateQTiling(data), OP_LOGE(context->GetNodeName(), "failed to generate Q cube tiling"),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(!GenerateWTiling(data, wCoreNum), OP_LOGE(context->GetNodeName(), "failed to generate W cube tiling"),
                 return ge::GRAPH_FAILED);
