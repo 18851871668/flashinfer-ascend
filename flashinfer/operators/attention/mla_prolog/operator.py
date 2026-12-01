@@ -17,7 +17,9 @@ The fused chain is:
    ``q_output[T, q_head_num, 512]``;
 5. ``x @ w_kv.T`` then RMSNorm with ``norm_weight_kv``, partial RoPE, and an
    in-place scatter of the 512 values into the ``kv_cache`` rows addressed by
-   ``cache_index[T, 2]`` (``page`` then ``row``).
+   ``cache_index[T, 2]`` (``page`` then ``row``). ``kv_cache`` is
+   ``[P, cache_rows, 512]``: the caller chooses the page count and the slots
+   per page, only the 512-value row width is fixed.
 
 ``rms_norm_eps`` is the FP32 epsilon added to both RMSNorm branches; the
 default ``1e-6`` preserves the frozen contract and DS4.1 callers may pass
@@ -59,10 +61,14 @@ MAX_HEAD_NUM = 64
 MIN_HEAD_NUM = 1
 NOPE_DIM = 448
 ROPE_DIM = 64
+# Default cache geometry used by the numeric cases. kv_cache itself accepts any
+# [P, cache_rows, 512] with positive extents; the row width is fixed.
 CACHE_PAGES = 22594
 CACHE_ROWS = 128
 MIN_T = 1
 MAX_T = 65536
+# cache_index (page, row) is int32 on the device side.
+MAX_CACHE_EXTENT = 2 ** 31 - 1
 
 
 def q_out_dim(q_head_num=DEFAULT_HEAD_NUM):
@@ -149,7 +155,6 @@ def infer(arguments, layouts):
         "rope_sin": (t, 1, 1, ROPE_DIM),
         "rope_cos": (t, 1, 1, ROPE_DIM),
         "cache_index": (t, 2),
-        "kv_cache": (CACHE_PAGES, CACHE_ROWS, KV_LORA),
         "w_qb_scale": (q_out_dim(q_head_num),),
     }
     tensors = {
@@ -162,6 +167,16 @@ def infer(arguments, layouts):
     for name, shape in expected.items():
         if _shape(tensors[name]) != shape:
             raise ValueError(f"{name} must have shape {shape}, got {_shape(tensors[name])}")
+    # kv_cache is [P, cache_rows, 512]: the caller picks both leading extents,
+    # the row width stays the KV latent size. cache_index carries (page, row)
+    # as int32 in the kernel, so both extents must fit an int32.
+    cache_shape = _shape(tensors["kv_cache"])
+    if (len(cache_shape) != 3 or cache_shape[2] != KV_LORA
+            or cache_shape[0] < 1 or cache_shape[1] < 1
+            or cache_shape[0] > MAX_CACHE_EXTENT or cache_shape[1] > MAX_CACHE_EXTENT):
+        raise ValueError(
+            "kv_cache must have shape [P, cache_rows, 512] with positive "
+            f"extents <= {MAX_CACHE_EXTENT}, got {cache_shape}")
     dtypes = {
         "x": "bfloat16", "w_qa": "bfloat16", "w_qb": "int8",
         "w_kv": "bfloat16", "norm_weight_qa": "bfloat16",
@@ -223,10 +238,12 @@ def validate_values(arguments):
     t = int(x.shape[0])
     if t < MIN_T or t > MAX_T:
         raise ValueError(f"T must be in [1, {MAX_T}]")
+    cache_shape = arguments["kv_cache"].shape
+    pages, rows = int(cache_shape[0]), int(cache_shape[1])
     cache_index = arguments["cache_index"].detach().cpu()
-    if bool((cache_index[:, 0] < 0).any()) or bool((cache_index[:, 0] >= CACHE_PAGES).any()):
+    if bool((cache_index[:, 0] < 0).any()) or bool((cache_index[:, 0] >= pages).any()):
         raise ValueError("cache page index is out of range")
-    if bool((cache_index[:, 1] < 0).any()) or bool((cache_index[:, 1] >= CACHE_ROWS).any()):
+    if bool((cache_index[:, 1] < 0).any()) or bool((cache_index[:, 1] >= rows).any()):
         raise ValueError("cache row index is out of range")
     if torch.unique(cache_index, dim=0).shape[0] != t:
         raise ValueError("cache_index must be unique within one call")

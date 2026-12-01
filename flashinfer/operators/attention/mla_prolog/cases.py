@@ -23,10 +23,6 @@ from .operator import (
     MAX_T, MIN_T, NOPE_DIM, Q_LORA, ROPE_DIM, q_out_dim,
 )
 
-SENTINEL_PAGE = CACHE_PAGES - 1
-SENTINEL_ROW = CACHE_ROWS - 1
-
-
 def bf16_round(torch, value):
     """Round FP32 values to BF16 with round-to-nearest-even, returned as FP32."""
     return value.to(torch.bfloat16).to(torch.float32)
@@ -201,7 +197,8 @@ def sentinel_row(torch):
 
 
 def sample(torch, torch_npu, *, t=1, rms_norm_eps=1.0e-6,
-           q_head_num=DEFAULT_HEAD_NUM, weight_layout="nd"):
+           q_head_num=DEFAULT_HEAD_NUM, weight_layout="nd",
+           cache_pages=CACHE_PAGES, cache_rows=CACHE_ROWS):
     """Deterministic A3 input. The dense cache is allocated on the NPU.
 
     ``q_head_num`` selects the local head count; ``w_qb``/``w_qb_scale`` are
@@ -210,6 +207,8 @@ def sample(torch, torch_npu, *, t=1, rms_norm_eps=1.0e-6,
     keyword because the public facade exposes it as keyword-only.
     ``weight_layout="nz"`` keeps the logical [N, K] shape of ``w_qa``/``w_kv``
     but stores them as FRACTAL_NZ; ``"nd"`` is the default path.
+    ``cache_pages``/``cache_rows`` pick the kv_cache [P, rows, 512] geometry;
+    the last row of the last page stays the untouched sentinel.
     """
     rng = torch.Generator().manual_seed(20261117 + int(t))
     dtype = torch.bfloat16
@@ -229,8 +228,10 @@ def sample(torch, torch_npu, *, t=1, rms_norm_eps=1.0e-6,
     angles = torch.rand((t, 1, 1, ROPE_DIM // 2), generator=rng) * 0.5
     rope_cos = torch.cos(angles).repeat_interleave(2, dim=-1)
     rope_sin = torch.sin(angles).repeat_interleave(2, dim=-1)
+    if t > int(cache_pages) * int(cache_rows):
+        raise ValueError("t exceeds the kv_cache slot count")
     cache_index = torch.stack(
-        (torch.arange(t) // CACHE_ROWS, torch.arange(t) % CACHE_ROWS), dim=1,
+        (torch.arange(t) // cache_rows, torch.arange(t) % cache_rows), dim=1,
     ).to(torch.int32)
 
     def nd(tensor):
@@ -239,8 +240,9 @@ def sample(torch, torch_npu, *, t=1, rms_norm_eps=1.0e-6,
 
     x_device = nd(x)
     cache = torch.zeros(
-        (CACHE_PAGES, CACHE_ROWS, KV_LORA), dtype=dtype, device=x_device.device)
-    cache[SENTINEL_PAGE, SENTINEL_ROW].copy_(sentinel_row(torch).to(cache.device))
+        (cache_pages, cache_rows, KV_LORA), dtype=dtype, device=x_device.device)
+    cache[cache_pages - 1, cache_rows - 1].copy_(
+        sentinel_row(torch).to(cache.device))
 
     def projection_weight(tensor):
         device = tensor.npu()
@@ -294,6 +296,14 @@ CASE_PARAMETERS = (
     dict(t=1, weight_layout="nz"),
     dict(t=96, weight_layout="nz"),
     dict(t=193, weight_layout="nz"),
+    # kv_cache geometry is caller-chosen: [P, rows, 512] with only the row
+    # width fixed.
+    # The last slot of the last page is the untouched sentinel, so t must be
+    # smaller than P * cache_rows here.
+    dict(t=1, cache_pages=1, cache_rows=2),
+    dict(t=1, cache_pages=2, cache_rows=1),
+    dict(t=96, cache_pages=64, cache_rows=32),
+    dict(t=96, cache_pages=7, cache_rows=14),
 )
 # BF16 policy v2: matched ratio >= 0.999, atol/rtol = 0.0156, max_abs <= 1.0.
 # torch.testing.assert_close consumes the (atol, rtol) pair per output; the
@@ -305,7 +315,8 @@ def verify_effect(torch, call, args, options, outputs):
     """Check the cache effect the fresh outputs cannot express."""
     cache = args[-1]
     cache_index = args[-2].detach().to(cache.device).long()
-    sentinel = cache[SENTINEL_PAGE, SENTINEL_ROW].detach().to("cpu", torch.float32)
+    sentinel = cache[int(cache.shape[0]) - 1, int(cache.shape[1]) - 1].detach().to(
+        "cpu", torch.float32)
     if not torch.equal(sentinel, sentinel_row(torch)):
         raise AssertionError("kv_cache sentinel row was modified")
     updates = golden_kv_updates(

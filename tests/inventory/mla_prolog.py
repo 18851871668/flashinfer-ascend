@@ -4,6 +4,7 @@ from flashinfer.operators.attention.mla_prolog.operator import (
     FUSION_OPS,
     HEAD_DIM,
     MAX_HEAD_NUM,
+    MAX_CACHE_EXTENT,
     MAX_T,
     MIN_HEAD_NUM,
     QUANTIZATION,
@@ -31,6 +32,9 @@ KERNELS = (
             shape_ranges=(
                 *(ShapeRange("T", tensor_index, 0, 1, MAX_T)
                   for tensor_index in (0, 6, 7, 8, 11, 12)),
+                # kv_cache [P, rows, 512]: caller-chosen leading extents.
+                ShapeRange("PAGES", 9, 0, 1, MAX_CACHE_EXTENT),
+                ShapeRange("ROWS", 9, 1, 1, MAX_CACHE_EXTENT),
                 # Local Q head count for TP sharding.
                 ShapeRange("q_head_num", 11, 1, MIN_HEAD_NUM, MAX_HEAD_NUM),
                 # w_qb is [q_head_num*16, 80, 16, 32] NZ and w_qb_scale is

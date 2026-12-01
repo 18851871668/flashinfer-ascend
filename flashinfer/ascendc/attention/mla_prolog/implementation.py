@@ -19,6 +19,7 @@ from flashinfer.operators.attention.mla_prolog.operator import (
     HEAD_DIM,
     MAX_HEAD_NUM,
     MIN_HEAD_NUM,
+    MAX_CACHE_EXTENT,
     MAX_T,
     OPERATOR,
     QUANTIZATION,
@@ -72,6 +73,10 @@ IMPLEMENTATION = AscendCImplementation(
             ShapeRange(name="T", tensor_index=8, axis=0, minimum=1, maximum=MAX_T),
             ShapeRange(name="T", tensor_index=11, axis=0, minimum=1, maximum=MAX_T),
             ShapeRange(name="T", tensor_index=12, axis=0, minimum=1, maximum=MAX_T),
+            ShapeRange(name="PAGES", tensor_index=9, axis=0,
+                       minimum=1, maximum=MAX_CACHE_EXTENT),
+            ShapeRange(name="ROWS", tensor_index=9, axis=1,
+                       minimum=1, maximum=MAX_CACHE_EXTENT),
             # Local Q head count for TP sharding (head_dim is fixed at 512).
             ShapeRange(name="q_head_num", tensor_index=11, axis=1,
                        minimum=MIN_HEAD_NUM, maximum=MAX_HEAD_NUM),
@@ -136,7 +141,8 @@ IMPLEMENTATION = AscendCImplementation(
             _tensor("rope_cos", "input", "float32", ("T", 1, 1, 64)),
             _tensor("cache_index", "input", "int32", ("T", 2)),
             # The kernel writes the addressed rows of this input in place.
-            _tensor("kv_cache", "input", "bfloat16", (22594, 128, 512)),
+            # [P, cache_rows, 512]: both leading extents are caller-chosen.
+            _tensor("kv_cache", "input", "bfloat16", ("PAGES", "ROWS", 512)),
             # Required per-output-channel dequantization scale for the INT8
             # w_qb; keyword-only in the public facade, last in the native ABI.
             _tensor("w_qb_scale", "input", "bfloat16", ("QH512",)),
@@ -147,6 +153,10 @@ IMPLEMENTATION = AscendCImplementation(
         ),
         dimensions=(
             ShapeConstraint(name="T", minimum=1, maximum=MAX_T),
+            # kv_cache page count and token slots per page: any positive extent
+            # the int32 cache_index can address.
+            ShapeConstraint(name="PAGES", minimum=1, maximum=MAX_CACHE_EXTENT),
+            ShapeConstraint(name="ROWS", minimum=1, maximum=MAX_CACHE_EXTENT),
             ShapeConstraint(name="H", minimum=MIN_HEAD_NUM,
                             maximum=MAX_HEAD_NUM),
             # Symbols used by the dynamically shaped Q-B weight tensors; the

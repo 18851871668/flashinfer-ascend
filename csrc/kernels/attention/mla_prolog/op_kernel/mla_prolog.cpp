@@ -67,7 +67,8 @@ CATLASS_DEVICE void MlaPrologDevice(
         wScaleFp, t, tilingData->projectionSplits, tilingData->narrowM, qr,
         tilingData->rmsNormEps, headNum};
     Dsv41::RopeScatterKernel::Arguments ropeArgs{
-        qOutput, kvNorm, ropeCos, ropeSin, cacheIndex, kvCache, t, headNum};
+        qOutput, kvNorm, ropeCos, ropeSin, cacheIndex, kvCache, t, headNum,
+        tilingData->cacheRows};
 
     // QuantMatmul::Arguments stores generic uint8_t*; building its Params
     // directly keeps the __gm__ address space of the device entry and matches
@@ -109,7 +110,7 @@ extern "C" __global__ __aicore__ void fi_mla_prolog(
     }
     AscendC::SetSysWorkspace(workspace);
     auto *data = reinterpret_cast<__gm__ MlaPrologTilingData *>(tiling);
-    if (data->version != 6 || data->t < 1 || data->t > Dsv41::kMaxT ||
+    if (data->version != 7 || data->t < 1 || data->t > Dsv41::kMaxT ||
         data->aicNum == 0 || data->hardwareSyncAddr == 0 ||
         data->headNum < Dsv41::kMinHeads || data->headNum > Dsv41::kMaxHeads ||
         !(data->rmsNormEps > 0.0F)) {

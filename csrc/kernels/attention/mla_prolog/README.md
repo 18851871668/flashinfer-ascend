@@ -39,7 +39,13 @@ q, qr = mla_prolog(
   （interleaved RoPE）。
 - `cache_index` 第一维必须等于 `T`，单次调用内 `(page, row)` 必须唯一；
   未寻址的 cache 行保持原值。
-- `kv_cache` 的最后两维固定为 `[128, 512]`，页数固定为 `22594`。
+- `kv_cache` 是 `[P, cache_rows, 512]`：页数 `P` 和每页槽位数 `cache_rows`
+  都由调用方决定（正整数），只有最后一维（KV latent 宽度）固定为 512。
+  `cache_index` 的 `page` 必须落在 `[0, P)`、`row` 落在 `[0, cache_rows)`。
+- `w_qa` / `w_kv` 默认是 ND；也可以保持逻辑形状不变、用
+  `torch_npu.npu_format_cast(w, 29)` 传入 FRACTAL_NZ 存储，此时 L1 的 B 拷贝
+  走 fractal-box 直拷。两个投影权重必须使用同一种布局（同一次调用只走一条投影路径），
+  两种布局数值结果一致。
 - 固定维度：
 
   - `HIDDEN = 5120`
@@ -77,15 +83,15 @@ mla_prolog(x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
 | 参数 | 形状 | 数据类型 | 格式 | 说明 |
 | --- | --- | --- | :---: | --- |
 | `x` | `[T, 5120]` | BF16 | ND | token block，`1 ≤ T ≤ 65536` |
-| `w_qa` | `[1280, 5120]` | BF16 | ND / NZ| Q-LoRA A 权重；NZ 为同一逻辑形状的 FRACTAL_NZ 存储 |
-| `w_qb` | `[q_head_num*16, 80, 16, 32]` | INT8 | NZ | Q-LoRA B 权重，逻辑形状 `[1280, q_head_num*512]` |
-| `w_kv` | `[512, 5120]` | BF16 | ND / NZ | KV 投影权重；NZ 为同一逻辑形状的 FRACTAL_NZ 存储 |
+| `w_qa` | `[1280, 5120]` | BF16 | ND / **NZ**（可选） | Q-LoRA A 权重；NZ 为同一逻辑形状的 FRACTAL_NZ 存储 |
+| `w_qb` | `[q_head_num*16, 80, 16, 32]` | INT8 | **NZ** | Q-LoRA B 权重，逻辑形状 `[1280, q_head_num*512]` |
+| `w_kv` | `[512, 5120]` | BF16 | ND / **NZ**（可选） | KV 投影权重；NZ 为同一逻辑形状的 FRACTAL_NZ 存储 |
 | `norm_weight_qa` | `[1280]` | BF16 | ND | Q 分支 RMSNorm affine weight |
 | `norm_weight_kv` | `[512]` | BF16 | ND | KV 分支 RMSNorm affine weight |
 | `rope_sin` | `[T, 1, 1, 64]` | FP32 | ND | partial RoPE sin |
 | `rope_cos` | `[T, 1, 1, 64]` | FP32 | ND | partial RoPE cos |
-| `cache_index` | `[T, 2]` | INT32 | ND | 每行 `(page, row)`，page ∈ [0,22594)，row ∈ [0,128) |
-| `kv_cache` | `[22594, 128, 512]` | BF16 | ND | 分页 KV cache，按 `cache_index` 原地写 |
+| `cache_index` | `[T, 2]` | INT32 | ND | 每行 `(page, row)`，page ∈ [0,P)，row ∈ [0,cache_rows) |
+| `kv_cache` | `[P, cache_rows, 512]` | BF16 | ND | 分页 KV cache，`P`/`cache_rows` 由调用方定，按 `cache_index` 原地写 |
 | `w_qb_scale` | `[q_head_num*512]` | BF16 | ND | INT8 权重的 per-output-channel 反量化 scale |
 
 
@@ -94,11 +100,11 @@ mla_prolog(x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
 | 参数 | 形状 | 数据类型 | 格式 | 说明 |
 | --- | --- | --- | :---: | --- |
 | `q_out` | `[T, q_head_num, 512]` | BF16 | ND | Q 输出，最后 64 维已做 RoPE |
-| `qr_out` | `[T, 1280]` | BF16 | ND | `q_norm(wq_a(x))`|
+| `qr_out` | `[T, 1280]` | BF16 | ND | `q_norm(wq_a(x))`，不随 `q_head_num` 切分 |
 
 ### 属性
 
 | 属性 | 类型 | 默认值 | 约束 |
 | --- | --- | --- | --- |
-| `rms_norm_eps` | float64（ACLNN） | `1e-6` | - |
+| `rms_norm_eps` | float64（ACLNN） | `1e-6` | 有限且 > 0；DS4.1 可传 `1e-20` |
 | `q_head_num` | int64 | `64` | `1 ≤ q_head_num ≤ 64`，必须是整数 |

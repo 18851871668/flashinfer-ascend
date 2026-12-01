@@ -26,7 +26,7 @@
 
 namespace optiling {
 namespace {
-constexpr uint32_t kVersion = 6;
+constexpr uint32_t kVersion = 7;
 constexpr size_t kRmsNormEpsAttrIndex = 0;
 constexpr size_t kHeadNumAttrIndex = 1;
 constexpr float kDefaultRmsNormEps = 1.0e-6F;
@@ -40,8 +40,6 @@ constexpr uint32_t kMaxHeads = 64;
 constexpr uint32_t kQbEvery = 80;
 constexpr uint32_t kQbBlock = 16;
 constexpr uint32_t kQbInner = 32;
-constexpr uint32_t kCachePages = 22594;
-constexpr uint32_t kCacheRows = 128;
 constexpr uint32_t kMaxProjectionSplits = 3;
 constexpr uint32_t kProjectionSplitsSmall = 3;
 constexpr uint32_t kSplitProjectionMaxT = 128;
@@ -50,6 +48,8 @@ constexpr uint32_t kSplitProjectionMidMaxT = 128;
 constexpr uint32_t kNarrowProjectionMaxT = 192;
 constexpr uint32_t kWorkspaceStages = 2;
 constexpr uint32_t kMaxT = 65536;
+// cache_index carries (page, row) as int32; the kernel reads them as int32 too.
+constexpr int64_t kMaxCacheExtent = 2147483647;
 
 inline uint32_t Align512(uint64_t value)
 {
@@ -178,13 +178,20 @@ ge::graphStatus MlaPrologTiling(gert::TilingContext *context)
                 "w_qb_scale must have shape [q_head_num*512]");
         return ge::GRAPH_FAILED;
     }
+    // kv_cache is [P, cacheRows, 512]: the caller picks the page count and the
+    // token slots per page, the row width stays the KV latent size. cache_index
+    // (page, row) addresses the flattened slot; page/row bounds and uniqueness
+    // are the caller's contract, checked by the Python value hook.
     const gert::StorageShape *cacheShape = context->GetInputShape(9);
     OP_CHECK_NULL_WITH_CONTEXT(context, cacheShape);
-    if (cacheShape->GetStorageShape().GetDimNum() != 3 ||
-        cacheShape->GetStorageShape().GetDim(0) != kCachePages ||
-        cacheShape->GetStorageShape().GetDim(1) != kCacheRows ||
-        cacheShape->GetStorageShape().GetDim(2) != kKv) {
-        OP_LOGE(context->GetNodeName(), "kv_cache must have shape [22594, 128, 512]");
+    const auto &cacheDims = cacheShape->GetStorageShape();
+    if (cacheDims.GetDimNum() != 3 ||
+        cacheDims.GetDim(0) < 1 || cacheDims.GetDim(1) < 1 ||
+        cacheDims.GetDim(0) > kMaxCacheExtent ||
+        cacheDims.GetDim(1) > kMaxCacheExtent ||
+        cacheDims.GetDim(2) != static_cast<int64_t>(kKv)) {
+        OP_LOGE(context->GetNodeName(),
+                "kv_cache must have shape [P, cacheRows, 512] with P, cacheRows > 0");
         return ge::GRAPH_FAILED;
     }
     // InferShape already derived q_output from the same attribute; re-check it
@@ -234,6 +241,7 @@ ge::graphStatus MlaPrologTiling(gert::TilingContext *context)
     data->narrowM = narrowM;
     data->weightNz = wqaNz ? 1U : 0U;
     data->headNum = headNum;
+    data->cacheRows = static_cast<uint32_t>(cacheDims.GetDim(1));
     data->rmsNormEps = rmsNormEps;
     data->qaOffset = 0;
     data->qaBytes = Align512(static_cast<uint64_t>(kMaxProjectionSplits) * t * kQa * sizeof(float));

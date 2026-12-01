@@ -60,7 +60,6 @@ constexpr uint32_t kMinHeads = 1;
 constexpr uint32_t kHeadDim = 512;
 constexpr uint32_t kNopeDim = 448;
 constexpr uint32_t kRopeDim = 64;
-constexpr uint32_t kCacheRowsPerPage = 128;
 constexpr uint32_t kMaxT = 65536;
 constexpr uint32_t kWorkspaceStages = 2;
 // Split-K of the S0 dual projection: K=5120 is divided into per-split extents that
@@ -1342,6 +1341,9 @@ struct RopeScatterKernel {
         uint32_t t;
         // Local Q head count: qOutput is [t, headNum, kHeadDim].
         uint32_t headNum;
+        // Token slots per cache page; kv_cache is [P, cacheRows, kKv] with
+        // P/cacheRows chosen by the caller.
+        uint32_t cacheRows;
     };
     using Arguments = Params;
 
@@ -1562,7 +1564,7 @@ struct RopeScatterKernel {
             const int32_t row =
                 gmSlots.GetValue(static_cast<uint64_t>(token) * 2U + 1U);
             const uint64_t cacheRow =
-                static_cast<uint64_t>(page) * kCacheRowsPerPage +
+                static_cast<uint64_t>(page) * params.cacheRows +
                 static_cast<uint32_t>(row);
             AscendC::DataCopy(
                 gmCache[cacheRow * kHeadDim], rowLocal[kvSlot], kHeadDim);

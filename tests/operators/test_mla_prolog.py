@@ -202,7 +202,7 @@ def test_invalid_metadata_is_rejected_before_dispatch():
     for change in (
         {"x": meta((0, HIDDEN), torch.bfloat16)},
         {"w_qb": meta((Q_LORA, q_out_dim()), torch.int8)},
-        {"kv_cache": meta((1, CACHE_ROWS, KV_LORA), torch.bfloat16)},
+        {"kv_cache": meta((CACHE_PAGES, CACHE_ROWS, KV_LORA - 1), torch.bfloat16)},
         {"rope_cos": meta((1, 1, ROPE_DIM), torch.float32)},
     ):
         values = arguments()
@@ -212,6 +212,15 @@ def test_invalid_metadata_is_rejected_before_dispatch():
         except ValueError:
             continue
         raise AssertionError("invalid metadata was accepted: " + repr(change))
+
+
+def test_kv_cache_geometry_is_caller_chosen():
+    for pages, rows in ((1, 1), (7, 3), (CACHE_PAGES, CACHE_ROWS)):
+        values = arguments(2)
+        values["kv_cache"] = meta((pages, rows, KV_LORA), torch.bfloat16)
+        invocation = infer(values, None)
+        assert [spec.shape for spec in invocation.outputs] == [
+            (2, DEFAULT_HEAD_NUM, HEAD_DIM), (2, Q_LORA)]
 
 
 def test_validate_values_rejects_duplicate_cache_and_bad_rope():
