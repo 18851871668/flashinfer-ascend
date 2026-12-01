@@ -142,14 +142,14 @@ def golden_kv_updates(torch, x, w_kv, norm_weight_kv, rope_cos, rope_sin, *,
     return updates
 
 
-def golden(torch, x, w_qa, norm_weight_qa, w_qb_nz, w_qb_scale, w_kv,
+def golden(torch, x, w_qa, norm_weight_qa, w_qb_nz, w_qb_dscale, w_kv,
            norm_weight_kv, rope_cos, rope_sin, *, row_chunk=8,
            column_chunk=2048, rms_norm_eps=1.0e-6,
            q_head_num=DEFAULT_HEAD_NUM):
     """Return ``(q_output, qr, kv_updates)`` for the frozen fused chain.
 
     ``q_head_num`` selects the local Q head count (1..64); ``w_qb_nz`` and
-    ``w_qb_scale`` must describe ``q_head_num*512`` output channels and
+    ``w_qb_dscale`` must describe ``q_head_num*512`` output channels and
     ``qr`` never depends on it. ``kv_cache`` is not passed: the oracle returns
     the rows the kernel scatters and the caller applies them to the cache
     representation it owns.
@@ -157,7 +157,7 @@ def golden(torch, x, w_qa, norm_weight_qa, w_qb_nz, w_qb_scale, w_kv,
     x = bf16_round(torch, _cpu_float(x))
     w_qa = bf16_round(torch, _cpu_float(w_qa))
     norm_weight_qa = bf16_round(torch, _cpu_float(norm_weight_qa))
-    w_qb_scale = bf16_round(torch, _cpu_float(w_qb_scale))
+    w_qb_dscale = bf16_round(torch, _cpu_float(w_qb_dscale))
     w_kv = bf16_round(torch, _cpu_float(w_kv))
     norm_weight_kv = bf16_round(torch, _cpu_float(norm_weight_kv))
     rope_cos, rope_sin = _cpu_float(rope_cos), _cpu_float(rope_sin)
@@ -179,7 +179,7 @@ def golden(torch, x, w_qa, norm_weight_qa, w_qb_nz, w_qb_scale, w_kv,
         qr[begin:end] = qa_norm
         qa_int8, qa_scale = _dynamic_quant(torch, qa_norm)
         q_raw = _quant_matmul_bf16(
-            torch, qa_int8, w_qb, qa_scale, w_qb_scale, column_chunk,
+            torch, qa_int8, w_qb, qa_scale, w_qb_dscale, column_chunk,
         ).reshape(end - begin, int(q_head_num), HEAD_DIM)
         q_output[begin:end] = _partial_rope_bf16(
             torch, q_raw, rope_cos[begin:end], rope_sin[begin:end])
@@ -201,9 +201,9 @@ def sample(torch, torch_npu, *, t=1, rms_norm_eps=1.0e-6,
            cache_pages=CACHE_PAGES, cache_rows=CACHE_ROWS):
     """Deterministic A3 input. The dense cache is allocated on the NPU.
 
-    ``q_head_num`` selects the local head count; ``w_qb``/``w_qb_scale`` are
+    ``q_head_num`` selects the local head count; ``w_qb``/``w_qb_dscale`` are
     generated at ``q_head_num*512`` output channels. ``H=64`` reproduces the
-    frozen pre-sharding inputs bit for bit. ``w_qb_scale`` is passed as a
+    frozen pre-sharding inputs bit for bit. ``w_qb_dscale`` is passed as a
     keyword because the public facade exposes it as keyword-only.
     ``weight_layout="nz"`` keeps the logical [N, K] shape of ``w_qa``/``w_kv``
     but stores them as FRACTAL_NZ; ``"nd"`` is the default path.
@@ -222,7 +222,7 @@ def sample(torch, torch_npu, *, t=1, rms_norm_eps=1.0e-6,
     norm_weight_qa = (torch.rand((Q_LORA,), generator=rng) * 0.5 + 0.75).to(dtype)
     w_qb_logical = torch.randint(-4, 5, (Q_LORA, q_out), generator=rng, dtype=torch.int8)
     w_qb = pack_weight_nz(torch, w_qb_logical)
-    w_qb_scale = (torch.rand((q_out,), generator=rng) * 0.004 + 0.002).to(dtype)
+    w_qb_dscale = (torch.rand((q_out,), generator=rng) * 0.004 + 0.002).to(dtype)
     w_kv = normal((KV_LORA, HIDDEN), 0.02)
     norm_weight_kv = (torch.rand((KV_LORA,), generator=rng) * 0.5 + 0.75).to(dtype)
     angles = torch.rand((t, 1, 1, ROPE_DIM // 2), generator=rng) * 0.5
@@ -259,11 +259,11 @@ def sample(torch, torch_npu, *, t=1, rms_norm_eps=1.0e-6,
         nd(rope_sin), nd(rope_cos), nd(cache_index), cache,
     )
     q_output, qr, _ = golden(
-        torch, x, w_qa, norm_weight_qa, w_qb, w_qb_scale, w_kv,
+        torch, x, w_qa, norm_weight_qa, w_qb, w_qb_dscale, w_kv,
         norm_weight_kv, rope_cos, rope_sin, rms_norm_eps=rms_norm_eps,
         q_head_num=q_head_num,
     )
-    options = {"w_qb_scale": nd(w_qb_scale)}
+    options = {"w_qb_dscale": nd(w_qb_dscale)}
     if float(rms_norm_eps) != 1.0e-6:
         options["rms_norm_eps"] = float(rms_norm_eps)
     if int(q_head_num) != DEFAULT_HEAD_NUM:

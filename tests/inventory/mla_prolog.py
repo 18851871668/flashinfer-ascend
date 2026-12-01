@@ -14,7 +14,7 @@ from tests.inventory import ReviewedKernel
 
 
 # Eleven inputs followed by the two fresh outputs (q_output, qr), in
-# NativeBinding order. w_qb_scale is the final input.
+# NativeBinding order. w_qb_dscale is the final input.
 DTYPE_SIGNATURE = (
     "bfloat16", "bfloat16", "int8", "bfloat16", "bfloat16", "bfloat16",
     "float32", "float32", "int32", "bfloat16", "bfloat16",
@@ -37,7 +37,7 @@ KERNELS = (
                 ShapeRange("ROWS", 9, 1, 1, MAX_CACHE_EXTENT),
                 # Local Q head count for TP sharding.
                 ShapeRange("q_head_num", 11, 1, MIN_HEAD_NUM, MAX_HEAD_NUM),
-                # w_qb is [q_head_num*16, 80, 16, 32] NZ and w_qb_scale is
+                # w_qb is [q_head_num*16, 80, 16, 32] NZ and w_qb_dscale is
                 # [q_head_num*512]; the exact product relationship is enforced
                 # by infer() and the host tiler.
                 ShapeRange("q_head_num*16", 2, 0,

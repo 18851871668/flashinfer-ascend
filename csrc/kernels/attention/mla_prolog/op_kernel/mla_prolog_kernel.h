@@ -500,7 +500,7 @@ struct NormQuantKernel {
         GM_ADDR qr;
         // FP32 RMSNorm epsilon applied to both the Q and the KV branch.
         float rmsNormEps;
-        // Local Q head count; w_qb_scale has headNum * kHeadDim entries.
+        // Local Q head count; w_qb_dscale has headNum * kHeadDim entries.
         uint32_t headNum;
     };
     using Arguments = Params;

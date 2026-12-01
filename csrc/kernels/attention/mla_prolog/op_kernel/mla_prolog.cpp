@@ -36,13 +36,13 @@ template <class TilingData>
 CATLASS_DEVICE void MlaPrologDevice(
     GM_ADDR x, GM_ADDR wQa, GM_ADDR wQb, GM_ADDR wKv,
     GM_ADDR normWeightQa, GM_ADDR normWeightKv, GM_ADDR ropeSin,
-    GM_ADDR ropeCos, GM_ADDR cacheIndex, GM_ADDR kvCache, GM_ADDR wQbScale,
+    GM_ADDR ropeCos, GM_ADDR cacheIndex, GM_ADDR kvCache, GM_ADDR wQbDscale,
     GM_ADDR qOutput, GM_ADDR qr, GM_ADDR userWorkspace,
     const __gm__ TilingData *tilingData)
 {
     const uint32_t t = tilingData->t;
     // Local Q head count for this TP shard (1..64); the host tiler validated it
-    // against w_qb/w_qb_scale shapes. Q-B output channels N = headNum*512.
+    // against w_qb/w_qb_dscale shapes. Q-B output channels N = headNum*512.
     const uint32_t headNum = tilingData->headNum;
     GM_ADDR qa = userWorkspace + tilingData->qaOffset;
     GM_ADDR kv = userWorkspace + tilingData->kvOffset;
@@ -63,7 +63,7 @@ CATLASS_DEVICE void MlaPrologDevice(
     // kernel ABI forwards only Tensor arguments plus workspace/tiling, so the
     // OpDef attribute is parsed by host tiling and read here.
     Dsv41::NormQuantKernel::Arguments normArgs{
-        qa, kv, kvNorm, normWeightQa, normWeightKv, qInt8, qScale, wQbScale,
+        qa, kv, kvNorm, normWeightQa, normWeightKv, qInt8, qScale, wQbDscale,
         wScaleFp, t, tilingData->projectionSplits, tilingData->narrowM, qr,
         tilingData->rmsNormEps, headNum};
     Dsv41::RopeScatterKernel::Arguments ropeArgs{
@@ -100,7 +100,7 @@ CATLASS_DEVICE void MlaPrologDevice(
 extern "C" __global__ __aicore__ void fi_mla_prolog(
     GM_ADDR x, GM_ADDR wQa, GM_ADDR wQb, GM_ADDR wKv, GM_ADDR normWeightQa,
     GM_ADDR normWeightKv, GM_ADDR ropeSin, GM_ADDR ropeCos,
-    GM_ADDR cacheIndex, GM_ADDR kvCache, GM_ADDR wQbScale, GM_ADDR qOutput,
+    GM_ADDR cacheIndex, GM_ADDR kvCache, GM_ADDR wQbDscale, GM_ADDR qOutput,
     GM_ADDR qr, GM_ADDR workspace, GM_ADDR tiling)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
@@ -120,5 +120,5 @@ extern "C" __global__ __aicore__ void fi_mla_prolog(
     GM_ADDR userWorkspace = AscendC::GetUserWorkspace(workspace);
     MlaPrologDevice<MlaPrologTilingData>(
         x, wQa, wQb, wKv, normWeightQa, normWeightKv, ropeSin, ropeCos,
-        cacheIndex, kvCache, wQbScale, qOutput, qr, userWorkspace, data);
+        cacheIndex, kvCache, wQbDscale, qOutput, qr, userWorkspace, data);
 }

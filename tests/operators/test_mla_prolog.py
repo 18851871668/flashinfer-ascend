@@ -38,7 +38,7 @@ def arguments(t=1, rms_norm_eps=RMS_NORM_EPS_DEFAULT,
         "rope_cos": meta((t, 1, 1, ROPE_DIM), torch.float32),
         "cache_index": meta((t, 2), torch.int32),
         "kv_cache": meta((CACHE_PAGES, CACHE_ROWS, 1, KV_LORA), torch.bfloat16),
-        "w_qb_scale": (meta((q_out_dim(q_head_num),), torch.bfloat16)
+        "w_qb_dscale": (meta((q_out_dim(q_head_num),), torch.bfloat16)
                        if with_scale else None),
         "rms_norm_eps": rms_norm_eps,
         "q_head_num": q_head_num,
@@ -56,7 +56,7 @@ def test_public_entry_and_metadata_only_fake():
     assert parameters["q_head_num"].default == DEFAULT_HEAD_NUM == 64
     assert parameters["q_out"].default is None
     assert parameters["qr_out"].default is None
-    assert parameters["w_qb_scale"].default is None
+    assert parameters["w_qb_dscale"].default is None
     outputs = fake(OPERATOR.op, arguments(3))
     assert isinstance(outputs, tuple) and len(outputs) == 2
     q_output, qr = outputs
@@ -90,9 +90,9 @@ def test_the_public_contract_always_returns_the_pair():
     assert len(cases.TOLERANCES) == 2
 
 
-def test_w_qb_scale_is_required_even_though_the_signature_is_optional():
+def test_w_qb_dscale_is_required_even_though_the_signature_is_optional():
     values = arguments(1, with_scale=False)
-    with pytest.raises(ValueError, match="w_qb_scale"):
+    with pytest.raises(ValueError, match="w_qb_dscale"):
         fake(OPERATOR.op, values)
     values.update(
         cache_index=torch.tensor([[0, 0]], dtype=torch.int32),
@@ -101,7 +101,7 @@ def test_w_qb_scale_is_required_even_though_the_signature_is_optional():
         norm_weight_qa=torch.ones(Q_LORA, dtype=torch.bfloat16),
         norm_weight_kv=torch.ones(KV_LORA, dtype=torch.bfloat16),
     )
-    with pytest.raises(ValueError, match="w_qb_scale"):
+    with pytest.raises(ValueError, match="w_qb_dscale"):
         validate_values(values)
 
 
@@ -119,7 +119,7 @@ def test_invalid_q_head_num_is_rejected_before_dispatch():
 def test_w_qb_and_scale_shapes_must_match_q_head_num():
     for change in (
         {"w_qb": meta(w_qb_nz_shape(DEFAULT_HEAD_NUM), torch.int8)},
-        {"w_qb_scale": meta((q_out_dim(DEFAULT_HEAD_NUM),), torch.bfloat16)},
+        {"w_qb_dscale": meta((q_out_dim(DEFAULT_HEAD_NUM),), torch.bfloat16)},
     ):
         values = arguments(1, q_head_num=16)
         values.update(change)
@@ -168,7 +168,7 @@ def test_torch_declarations_declare_kv_cache_mutation():
         declarations[0].name + declarations[0].schema)
     assert [str(value.type) for value in functional.returns] == [
         "Tensor", "Tensor"]
-    assert functional.arguments[10].name == "w_qb_scale"
+    assert functional.arguments[10].name == "w_qb_dscale"
     assert functional.arguments[-4].name == "rms_norm_eps"
     assert functional.arguments[-4].default_value == 1e-6
     assert functional.arguments[-3].name == "q_head_num"
@@ -229,7 +229,7 @@ def test_validate_values_rejects_duplicate_cache_and_bad_rope():
         cache_index=torch.tensor([[0, 0], [0, 0]], dtype=torch.int32),
         rope_cos=torch.ones(2, 1, 1, ROPE_DIM),
         rope_sin=torch.zeros(2, 1, 1, ROPE_DIM),
-        w_qb_scale=torch.ones(q_out_dim(), dtype=torch.bfloat16),
+        w_qb_dscale=torch.ones(q_out_dim(), dtype=torch.bfloat16),
         norm_weight_qa=torch.ones(Q_LORA, dtype=torch.bfloat16),
         norm_weight_kv=torch.ones(KV_LORA, dtype=torch.bfloat16),
     )
@@ -273,24 +273,24 @@ def _seed_inputs(head_num):
     w_qa = (torch.randn(Q_LORA, HIDDEN) * 0.02).to(torch.bfloat16)
     norm_weight_qa = (torch.rand(Q_LORA) * 0.5 + 0.75).to(torch.bfloat16)
     w_qb = torch.randint(-4, 5, (Q_LORA, q_out_dim(head_num)), dtype=torch.int8)
-    w_qb_scale = (torch.rand(q_out_dim(head_num)) * 0.004 + 0.002).to(
+    w_qb_dscale = (torch.rand(q_out_dim(head_num)) * 0.004 + 0.002).to(
         torch.bfloat16)
     w_kv = (torch.randn(KV_LORA, HIDDEN) * 0.02).to(torch.bfloat16)
     norm_weight_kv = (torch.rand(KV_LORA) * 0.5 + 0.75).to(torch.bfloat16)
     angles = torch.rand(4, 1, 1, ROPE_DIM // 2) * 0.5
     rope_cos = torch.cos(angles).repeat_interleave(2, dim=-1)
     rope_sin = torch.sin(angles).repeat_interleave(2, dim=-1)
-    return (x, w_qa, norm_weight_qa, w_qb, w_qb_scale, w_kv,
+    return (x, w_qa, norm_weight_qa, w_qb, w_qb_dscale, w_kv,
             norm_weight_kv, rope_cos, rope_sin)
 
 
 def test_qr_golden_is_the_bf16_rms_norm_row():
-    (x, w_qa, norm_weight_qa, w_qb, w_qb_scale, w_kv, norm_weight_kv,
+    (x, w_qa, norm_weight_qa, w_qb, w_qb_dscale, w_kv, norm_weight_kv,
      rope_cos, rope_sin) = _seed_inputs(DEFAULT_HEAD_NUM)
 
     q_output, qr, kv_updates = cases.golden(
         torch, x, w_qa, norm_weight_qa, cases.pack_weight_nz(torch, w_qb),
-        w_qb_scale, w_kv, norm_weight_kv, rope_cos, rope_sin)
+        w_qb_dscale, w_kv, norm_weight_kv, rope_cos, rope_sin)
     assert qr.shape == (4, Q_LORA)
     assert q_output.shape == (4, DEFAULT_HEAD_NUM, HEAD_DIM)
     assert kv_updates.shape == (4, KV_LORA)
@@ -303,7 +303,7 @@ def test_qr_golden_is_the_bf16_rms_norm_row():
 
     _, qr_tight, _ = cases.golden(
         torch, x, w_qa, norm_weight_qa, cases.pack_weight_nz(torch, w_qb),
-        w_qb_scale, w_kv, norm_weight_kv, rope_cos, rope_sin,
+        w_qb_dscale, w_kv, norm_weight_kv, rope_cos, rope_sin,
         rms_norm_eps=1.0e-20)
     assert qr_tight.shape == qr.shape
     assert not torch.equal(qr_tight, qr)
@@ -311,18 +311,18 @@ def test_qr_golden_is_the_bf16_rms_norm_row():
 
 def test_cpu_golden_q_head_num_shapes_and_qr_independence():
     base = _seed_inputs(DEFAULT_HEAD_NUM)
-    (x, w_qa, norm_weight_qa, w_qb64, w_qb_scale64, w_kv, norm_weight_kv,
+    (x, w_qa, norm_weight_qa, w_qb64, w_qb_dscale64, w_kv, norm_weight_kv,
      rope_cos, rope_sin) = base
     q_output64, qr64, _ = cases.golden(
         torch, x, w_qa, norm_weight_qa, cases.pack_weight_nz(torch, w_qb64),
-        w_qb_scale64, w_kv, norm_weight_kv, rope_cos, rope_sin)
+        w_qb_dscale64, w_kv, norm_weight_kv, rope_cos, rope_sin)
     for head_num in HEAD_NUM_CASES:
         q_out = q_out_dim(head_num)
         # NZ first dimension indexes 32-channel blocks, so the first
         # head_num*16 blocks are exactly the first head_num*512 channels.
         w_qb = cases.pack_weight_nz(torch, w_qb64[:, :q_out])
         q_output, qr, kv_updates = cases.golden(
-            torch, x, w_qa, norm_weight_qa, w_qb, w_qb_scale64[:q_out],
+            torch, x, w_qa, norm_weight_qa, w_qb, w_qb_dscale64[:q_out],
             w_kv, norm_weight_kv, rope_cos, rope_sin, q_head_num=head_num)
         assert q_output.shape == (4, head_num, HEAD_DIM)
         assert kv_updates.shape == (4, KV_LORA)

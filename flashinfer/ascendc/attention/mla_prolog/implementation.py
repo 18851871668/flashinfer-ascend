@@ -42,7 +42,7 @@ KERNEL_ID = "ascendc/attention/mla_prolog/catlass/op_package/Ascend910C"
 OP = "attention.mla_prolog"
 
 # Inputs followed by the two fresh outputs (q_output, qr), in NativeBinding
-# order. w_qb_scale is the final input because the public facade exposes it as
+# order. w_qb_dscale is the final input because the public facade exposes it as
 # keyword-only.
 DTYPE_SIGNATURE = (
     "bfloat16", "bfloat16", "int8", "bfloat16", "bfloat16", "bfloat16",
@@ -80,7 +80,7 @@ IMPLEMENTATION = AscendCImplementation(
             # Local Q head count for TP sharding (head_dim is fixed at 512).
             ShapeRange(name="q_head_num", tensor_index=11, axis=1,
                        minimum=MIN_HEAD_NUM, maximum=MAX_HEAD_NUM),
-            # w_qb is [q_head_num*16, 80, 16, 32] NZ and w_qb_scale is
+            # w_qb is [q_head_num*16, 80, 16, 32] NZ and w_qb_dscale is
             # [q_head_num*512]; the exact product relationship is enforced by
             # infer() and the host tiler, not expressible as a linear range.
             ShapeRange(name="q_head_num*16", tensor_index=2, axis=0,
@@ -145,7 +145,7 @@ IMPLEMENTATION = AscendCImplementation(
             _tensor("kv_cache", "input", "bfloat16", ("PAGES", "ROWS", 1, 512)),
             # Required per-output-channel dequantization scale for the INT8
             # w_qb; keyword-only in the public facade, last in the native ABI.
-            _tensor("w_qb_scale", "input", "bfloat16", ("QH512",)),
+            _tensor("w_qb_dscale", "input", "bfloat16", ("QH512",)),
             _tensor("q_output", "output", "bfloat16", ("T", "H", 512)),
             # Required second output: BF16 q_norm(wq_a(x)); the kernel writes
             # the same normBf16 row it already materializes for quantization.

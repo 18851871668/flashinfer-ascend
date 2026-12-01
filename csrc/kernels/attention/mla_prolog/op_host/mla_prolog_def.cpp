@@ -78,7 +78,7 @@ public:
         // Required per-output-channel dequantization scale for the INT8 w_qb.
         // The public facade exposes it as keyword-only, so it is the last
         // native input.
-        this->Input("w_qb_scale")
+        this->Input("w_qb_dscale")
             .ParamType(REQUIRED)
             .DataType({ge::DT_BF16})
             .Format({ge::FORMAT_ND});

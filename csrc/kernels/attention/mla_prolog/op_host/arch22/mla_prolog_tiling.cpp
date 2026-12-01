@@ -115,7 +115,7 @@ ge::graphStatus MlaPrologTiling(gert::TilingContext *context)
     // logical weight stored as FRACTAL_NZ [N/16, K/16, 16, 16] / [N, K] with
     // NZ storage. Both weights must use the same physical layout: the device
     // entry instantiates one projection path per call. w_qb is INT8
-    // FRACTAL_NZ [headNum*16, 80, 16, 32]; w_qb_scale is BF16 [headNum*512].
+    // FRACTAL_NZ [headNum*16, 80, 16, 32]; w_qb_dscale is BF16 [headNum*512].
     const auto wqaFormat = static_cast<ge::Format>(
         ge::GetPrimaryFormat(context->GetInputDesc(1)->GetStorageFormat()));
     const auto wkvFormat = static_cast<ge::Format>(
@@ -169,13 +169,13 @@ ge::graphStatus MlaPrologTiling(gert::TilingContext *context)
                 "w_qb must have shape [q_head_num*16, 80, 16, 32]");
         return ge::GRAPH_FAILED;
     }
-    const gert::StorageShape *wqbScaleShape = context->GetInputShape(10);
-    OP_CHECK_NULL_WITH_CONTEXT(context, wqbScaleShape);
-    const auto &wqbScaleDims = wqbScaleShape->GetStorageShape();
-    if (wqbScaleDims.GetDimNum() != 1 ||
-        wqbScaleDims.GetDim(0) != static_cast<int64_t>(qbOut)) {
+    const gert::StorageShape *wqbDscaleShape = context->GetInputShape(10);
+    OP_CHECK_NULL_WITH_CONTEXT(context, wqbDscaleShape);
+    const auto &wqbDscaleDims = wqbDscaleShape->GetStorageShape();
+    if (wqbDscaleDims.GetDimNum() != 1 ||
+        wqbDscaleDims.GetDim(0) != static_cast<int64_t>(qbOut)) {
         OP_LOGE(context->GetNodeName(),
-                "w_qb_scale must have shape [q_head_num*512]");
+                "w_qb_dscale must have shape [q_head_num*512]");
         return ge::GRAPH_FAILED;
     }
     // kv_cache is [P, B, 1, 512]: the caller picks the page count P and the

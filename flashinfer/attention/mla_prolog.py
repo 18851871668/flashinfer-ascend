@@ -12,7 +12,7 @@ sharding is the caller's responsibility and the operator never communicates
 across cards. ``qr`` is not sharded. ``rms_norm_eps`` parameterizes both
 RMSNorm branches (default ``1e-6``; DS4.1 callers may pass ``1e-20``).
 
-``w_qb_scale`` is the required per-output-channel dequantization scale for the
+``w_qb_dscale`` is the required per-output-channel dequantization scale for the
 INT8 ``w_qb``. The Python signature keeps ``None`` as its default for source
 compatibility, but ``None`` is rejected at the Torch implementation boundary;
 there is no identity-scale fallback.
@@ -55,7 +55,7 @@ def mla_prolog(
     *,
     rms_norm_eps: float = 1e-6,
     q_head_num: int = 64,
-    w_qb_scale=None,
+    w_qb_dscale=None,
     backend: Union[str, Backend, None] = None,
     kernel_id: Optional[str] = None,
 ):
@@ -65,7 +65,7 @@ def mla_prolog(
     Q head count in [1,64] (default 64, for TP sharding); ``w_qa`` is BF16
     ``[1280,5120]`` and ``w_kv`` is BF16 ``[512,5120]``, both ND by default or
     FRACTAL_NZ storage, ``w_qb`` is INT8 FRACTAL_NZ ``[q_head_num*16,80,16,32]``
-    and ``w_qb_scale`` is ``[q_head_num*512]``; ``kv_cache`` is BF16
+    and ``w_qb_dscale`` is ``[q_head_num*512]``; ``kv_cache`` is BF16
     ``[P,B,1,512]`` with caller-chosen ``P``/``B``.
 
     The kernel always updates the cache rows named by ``cache_index[T,2]`` in
@@ -73,7 +73,7 @@ def mla_prolog(
     ``qr`` is not sharded by ``q_head_num``. ``norm_weight_qa``/``norm_weight_kv``
     are the BF16 RMSNorm affine weights of the Q-LoRA and KV branches.
 
-    ``rms_norm_eps`` must be finite and strictly positive. ``w_qb_scale`` is
+    ``rms_norm_eps`` must be finite and strictly positive. ``w_qb_dscale`` is
     required; passing ``None`` raises ``ValueError``. Passing ``q_out`` (a
     Tensor, or the pair ``(q_output, qr)``) and/or ``qr_out`` writes the
     supplied tensors (other outputs are allocated) and returns the pair.
@@ -103,7 +103,7 @@ def mla_prolog(
     if q_out is None and qr_out is None:
         return torch.ops.flashinfer.mla_prolog(
             x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
-            rope_sin, rope_cos, cache_index, kv_cache, w_qb_scale,
+            rope_sin, rope_cos, cache_index, kv_cache, w_qb_dscale,
             **options,
         )
     t = int(x.shape[0])
@@ -115,7 +115,7 @@ def mla_prolog(
             (t, 1280), dtype=torch.bfloat16, device=x.device)
     torch.ops.flashinfer.mla_prolog_out(
         x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
-        rope_sin, rope_cos, cache_index, kv_cache, w_qb_scale,
+        rope_sin, rope_cos, cache_index, kv_cache, w_qb_dscale,
         q_out, qr_out, **options,
     )
     return q_out, qr_out

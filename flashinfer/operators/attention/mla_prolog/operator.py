@@ -31,12 +31,12 @@ heads and never communicates across cards. ``w_qa`` is BF16 ``[1280, 5120]``
 and ``w_kv`` is BF16 ``[512, 5120]``; both are plain ND by default and may be
 passed with FRACTAL_NZ storage (same logical shape) to use the pre-packed
 fractal L1 copy. The two projection weights must share one layout. ``w_qb`` is
-``[q_head_num*16, 80, 16, 32]`` INT8 FRACTAL_NZ, ``w_qb_scale`` is
+``[q_head_num*16, 80, 16, 32]`` INT8 FRACTAL_NZ, ``w_qb_dscale`` is
 ``[q_head_num*512]``, ``q_output`` is ``[T, q_head_num, 512]`` and ``qr`` stays
 ``[T, 1280]`` because Q-LoRA is not sharded. The default ``64`` keeps the
 previous byte-exact device behavior.
 
-``w_qb_scale`` is required for the INT8 ``w_qb``: it is the per-output-channel
+``w_qb_dscale`` is required for the INT8 ``w_qb``: it is the per-output-channel
 dequantization scale. The Python entry keeps an optional ``None`` default, but
 ``None`` is rejected at the Torch implementation boundary; there is no
 identity-scale fallback.
@@ -90,7 +90,7 @@ def _head_num(value):
 
 INPUT_NAMES = (
     "x", "w_qa", "w_qb", "w_kv", "norm_weight_qa", "norm_weight_kv",
-    "rope_sin", "rope_cos", "cache_index", "kv_cache", "w_qb_scale",
+    "rope_sin", "rope_cos", "cache_index", "kv_cache", "w_qb_dscale",
 )
 OUTPUT_NAMES = ("q_output", "qr")
 # rms_norm_eps is a host-side FP32 scalar. The ACLNN attribute carries float64;
@@ -100,8 +100,8 @@ RMS_NORM_EPS_DEFAULT = 1.0e-6
 RMS_NORM_EPS_MINIMUM = 1.1754943508222875e-38
 RMS_NORM_EPS_MAXIMUM = 3.4028234663852886e38
 _HEAD_NUM_ERROR = "q_head_num must be an integer in [1, 64]"
-_W_QB_SCALE_ERROR = (
-    "w_qb_scale is required: w_qb is INT8 and needs per-channel "
+_W_QB_DSCALE_ERROR = (
+    "w_qb_dscale is required: w_qb is INT8 and needs per-channel "
     "dequantization scales"
 )
 FUSION_OPS = (
@@ -131,7 +131,7 @@ def _shape(tensor):
 def infer(arguments, layouts):
     """Validate metadata only; never read Tensor values or allocate outputs."""
     (x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv, rope_sin, rope_cos,
-     cache_index, kv_cache, w_qb_scale) = (
+     cache_index, kv_cache, w_qb_dscale) = (
         arguments[name] for name in INPUT_NAMES
     )
     rms_norm_eps = arguments.get("rms_norm_eps", RMS_NORM_EPS_DEFAULT)
@@ -140,8 +140,8 @@ def infer(arguments, layouts):
         raise ValueError("rms_norm_eps must be finite and > 0")
     rms_norm_eps = float(rms_norm_eps)
     q_head_num = _head_num(arguments.get("q_head_num", DEFAULT_HEAD_NUM))
-    if w_qb_scale is None:
-        raise ValueError(_W_QB_SCALE_ERROR)
+    if w_qb_dscale is None:
+        raise ValueError(_W_QB_DSCALE_ERROR)
     t = int(x.shape[0]) if len(x.shape) == 2 else -1
     if t < MIN_T or t > MAX_T:
         raise ValueError(f"x must have shape [T, 5120] with T in [1, {MAX_T}]")
@@ -155,14 +155,14 @@ def infer(arguments, layouts):
         "rope_sin": (t, 1, 1, ROPE_DIM),
         "rope_cos": (t, 1, 1, ROPE_DIM),
         "cache_index": (t, 2),
-        "w_qb_scale": (q_out_dim(q_head_num),),
+        "w_qb_dscale": (q_out_dim(q_head_num),),
     }
     tensors = {
         "x": x, "w_qa": w_qa, "w_qb": w_qb, "w_kv": w_kv,
         "norm_weight_qa": norm_weight_qa, "norm_weight_kv": norm_weight_kv,
         "rope_sin": rope_sin, "rope_cos": rope_cos,
         "cache_index": cache_index, "kv_cache": kv_cache,
-        "w_qb_scale": w_qb_scale,
+        "w_qb_dscale": w_qb_dscale,
     }
     for name, shape in expected.items():
         if _shape(tensors[name]) != shape:
@@ -183,7 +183,7 @@ def infer(arguments, layouts):
         "w_kv": "bfloat16", "norm_weight_qa": "bfloat16",
         "norm_weight_kv": "bfloat16", "rope_sin": "float32",
         "rope_cos": "float32", "cache_index": "int32",
-        "kv_cache": "bfloat16", "w_qb_scale": "bfloat16",
+        "kv_cache": "bfloat16", "w_qb_dscale": "bfloat16",
     }
     for name, dtype in dtypes.items():
         if _dtype(tensors[name]) != dtype:
@@ -254,27 +254,27 @@ def validate_values(arguments):
         raise ValueError("rope_cos adjacent even/odd values must be equal")
     if not torch.equal(sin[:, 0::2], sin[:, 1::2]):
         raise ValueError("rope_sin adjacent even/odd values must be equal")
-    if arguments["w_qb_scale"] is None:
-        raise ValueError(_W_QB_SCALE_ERROR)
-    scale = arguments["w_qb_scale"].detach().cpu().float()
+    if arguments["w_qb_dscale"] is None:
+        raise ValueError(_W_QB_DSCALE_ERROR)
+    scale = arguments["w_qb_dscale"].detach().cpu().float()
     if bool((scale < 0).any()):
-        raise ValueError("w_qb_scale must be non-negative")
+        raise ValueError("w_qb_dscale must be non-negative")
     for name in ("norm_weight_qa", "norm_weight_kv", "rope_sin", "rope_cos",
-                 "w_qb_scale"):
+                 "w_qb_dscale"):
         value = arguments[name].detach().cpu().float()
         if not bool(torch.isfinite(value).all()):
             raise ValueError(f"{name} must contain only finite values")
 
 
 def _arguments(x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
-               rope_sin, rope_cos, cache_index, kv_cache, w_qb_scale,
+               rope_sin, rope_cos, cache_index, kv_cache, w_qb_dscale,
                rms_norm_eps, q_head_num=DEFAULT_HEAD_NUM):
     return {
         "x": x, "w_qa": w_qa, "w_qb": w_qb, "w_kv": w_kv,
         "norm_weight_qa": norm_weight_qa, "norm_weight_kv": norm_weight_kv,
         "rope_sin": rope_sin, "rope_cos": rope_cos,
         "cache_index": cache_index, "kv_cache": kv_cache,
-        "w_qb_scale": w_qb_scale,
+        "w_qb_dscale": w_qb_dscale,
         "rms_norm_eps": rms_norm_eps, "q_head_num": q_head_num,
     }
 
@@ -295,24 +295,24 @@ def _check_out(out, qr_out, x, q_head_num=DEFAULT_HEAD_NUM):
 
 
 def _impl(x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
-          rope_sin, rope_cos, cache_index, kv_cache, w_qb_scale,
+          rope_sin, rope_cos, cache_index, kv_cache, w_qb_dscale,
           out=None, qr_out=None, *, rms_norm_eps=RMS_NORM_EPS_DEFAULT,
           q_head_num=DEFAULT_HEAD_NUM, backend=None, kernel_id=None):
     """Eager dispatch shared by the functional and out torch declarations.
 
     The kernel always scatters the computed KV rows into ``kv_cache`` and
-    returns ``(q_output, qr)``. ``w_qb_scale`` is rejected here when ``None``
+    returns ``(q_output, qr)``. ``w_qb_dscale`` is rejected here when ``None``
     so direct Torch callers get the same contract error as the public facade.
     """
     from flashinfer.operators.runtime import allocate_output
     from flashinfer.runtime import build_signature, current_hardware, dispatch
     from flashinfer.runtime.runner import run_selected
 
-    if w_qb_scale is None:
-        raise ValueError(_W_QB_SCALE_ERROR)
+    if w_qb_dscale is None:
+        raise ValueError(_W_QB_DSCALE_ERROR)
     arguments = _arguments(
         x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
-        rope_sin, rope_cos, cache_index, kv_cache, w_qb_scale,
+        rope_sin, rope_cos, cache_index, kv_cache, w_qb_dscale,
         rms_norm_eps, q_head_num)
     validate_values(arguments)
     invocation = infer(arguments, None)
@@ -332,38 +332,38 @@ def _impl(x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
 
 
 def _mla_prolog(x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
-                rope_sin, rope_cos, cache_index, kv_cache, w_qb_scale,
+                rope_sin, rope_cos, cache_index, kv_cache, w_qb_dscale,
                 *, rms_norm_eps=RMS_NORM_EPS_DEFAULT,
                 q_head_num=DEFAULT_HEAD_NUM,
                 backend=None, kernel_id=None):
     return _impl(
         x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
-        rope_sin, rope_cos, cache_index, kv_cache, w_qb_scale,
+        rope_sin, rope_cos, cache_index, kv_cache, w_qb_dscale,
         rms_norm_eps=rms_norm_eps, q_head_num=q_head_num,
         backend=backend, kernel_id=kernel_id)
 
 
 def _mla_prolog_out(x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
-                    rope_sin, rope_cos, cache_index, kv_cache, w_qb_scale,
+                    rope_sin, rope_cos, cache_index, kv_cache, w_qb_dscale,
                     q_output, qr, *, rms_norm_eps=RMS_NORM_EPS_DEFAULT,
                     q_head_num=DEFAULT_HEAD_NUM,
                     backend=None, kernel_id=None):
     _impl(
         x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
-        rope_sin, rope_cos, cache_index, kv_cache, w_qb_scale,
+        rope_sin, rope_cos, cache_index, kv_cache, w_qb_dscale,
         out=q_output, qr_out=qr, rms_norm_eps=rms_norm_eps,
         q_head_num=q_head_num, backend=backend, kernel_id=kernel_id)
 
 
 def _mla_prolog_meta(x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
-                     rope_sin, rope_cos, cache_index, kv_cache, w_qb_scale,
+                     rope_sin, rope_cos, cache_index, kv_cache, w_qb_dscale,
                      *, rms_norm_eps=RMS_NORM_EPS_DEFAULT,
                      q_head_num=DEFAULT_HEAD_NUM,
                      backend=None, kernel_id=None):
     import torch
     arguments = _arguments(
         x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
-        rope_sin, rope_cos, cache_index, kv_cache, w_qb_scale,
+        rope_sin, rope_cos, cache_index, kv_cache, w_qb_dscale,
         rms_norm_eps, q_head_num)
     invocation = infer(arguments, None)
     return tuple(
@@ -373,7 +373,7 @@ def _mla_prolog_meta(x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
 
 
 def _mla_prolog_out_meta(x, w_qa, w_qb, w_kv, norm_weight_qa, norm_weight_kv,
-                         rope_sin, rope_cos, cache_index, kv_cache, w_qb_scale,
+                         rope_sin, rope_cos, cache_index, kv_cache, w_qb_dscale,
                          q_output, qr, *, rms_norm_eps=RMS_NORM_EPS_DEFAULT,
                          q_head_num=DEFAULT_HEAD_NUM,
                          backend=None, kernel_id=None):
@@ -385,7 +385,7 @@ def torch_declarations():
     """Rich Torch declarations; kv_cache is an in-place public side effect.
 
     The kernel always updates the addressed cache rows and returns the pair
-    ``(q_output, qr)``. ``w_qb_scale`` is a positional Torch input because
+    ``(q_output, qr)``. ``w_qb_dscale`` is a positional Torch input because
     ``torch.library.custom_op`` cannot represent keyword-only Tensors, even
     though the public Python facade exposes it as keyword-only.
     """
@@ -395,7 +395,7 @@ def torch_declarations():
         "Tensor x, Tensor w_qa, Tensor w_qb, Tensor w_kv, "
         "Tensor norm_weight_qa, Tensor norm_weight_kv, "
         "Tensor rope_sin, Tensor rope_cos, Tensor cache_index, "
-        "Tensor(a!) kv_cache, Tensor w_qb_scale"
+        "Tensor(a!) kv_cache, Tensor w_qb_dscale"
     )
     options = ("*, float rms_norm_eps=1e-6, int q_head_num=64, "
                "str? backend=None, str? kernel_id=None")
@@ -437,8 +437,8 @@ OPERATOR = OperatorDefinition(
         "addressed by cache_index[T,2]; unaddressed rows are sentinels and "
         "there is no fresh kv output. w_qa is [1280,5120] BF16 and w_kv is "
         "[512,5120] BF16, each ND or pre-packed NZ; w_qb is "
-        "[q_head_num*16,80,16,32] INT8 NZ and w_qb_scale is [q_head_num*512]; "
-        "w_qb_scale is required even "
+        "[q_head_num*16,80,16,32] INT8 NZ and w_qb_dscale is [q_head_num*512]; "
+        "w_qb_dscale is required even "
         "though the Python entry keeps an optional None default. "
         "rms_norm_eps (default 1e-6) parameterizes both RMSNorm branches and "
         "must be finite and > 0. BF16 materialization points and INT8 dynamic "
