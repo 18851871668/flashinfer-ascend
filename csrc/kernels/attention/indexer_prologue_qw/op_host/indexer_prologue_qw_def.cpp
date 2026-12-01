@@ -10,10 +10,10 @@
 
 /*!
  * \file indexer_prologue_qw_def.cpp
- * \brief Shared host declaration for the dense and caller-prequantized packages.
+ * \brief Dense host declaration for the W8A8 QW package.
  *
  * Both packages build this directory and differ only in the package-level
- * definition INDEXER_PROLOGUE_QW_PREQUANTIZED, which selects the physical weight
+ * dense BF16 weight; the host declaration selects the physical weight
  * contract. The device implementation and source identity are shared; the op
  * type, vendor and ACLNN host entry are derived from FI_PACKAGE_OP_TYPE.
  */
@@ -37,25 +37,12 @@ public:
             .DataTypeList({ge::DT_INT8})
             .FormatList({ge::FORMAT_ND})
             .IgnoreContiguous();
-#ifdef INDEXER_PROLOGUE_QW_PREQUANTIZED
-        this->Input("weight_q")
-            .ParamType(REQUIRED)
-            .DataTypeList({ge::DT_INT8})
-            .FormatList({ge::FORMAT_FRACTAL_NZ})
-            .IgnoreContiguous();
-        this->Input("wqb")
-            .ParamType(REQUIRED)
-            .DataTypeList({ge::DT_INT8})
-            .FormatList({ge::FORMAT_FRACTAL_NZ})
-            .IgnoreContiguous();
-#else
         this->Input("weight_q")
             .ParamType(REQUIRED)
             .DataTypeList({ge::DT_INT8})
             .FormatList({ge::FORMAT_ND})
             .IgnoreContiguous();
-        this->Input("wqb").ParamType(REQUIRED).DataTypeList({ge::DT_BF16}).FormatList({ge::FORMAT_ND}).IgnoreContiguous();
-#endif
+        this->Input("w_qb").ParamType(REQUIRED).DataTypeList({ge::DT_BF16}).FormatList({ge::FORMAT_ND}).IgnoreContiguous();
         this->Input("weight_scale")
             .ParamType(REQUIRED)
             .DataTypeList({ge::DT_FLOAT})
@@ -68,7 +55,7 @@ public:
             .IgnoreContiguous();
         this->Input("qb").ParamType(REQUIRED).DataTypeList({ge::DT_BF16}).FormatList({ge::FORMAT_ND}).IgnoreContiguous();
         this->Input("x").ParamType(REQUIRED).DataTypeList({ge::DT_BF16}).FormatList({ge::FORMAT_ND}).IgnoreContiguous();
-        this->Input("ww").ParamType(REQUIRED).DataTypeList({ge::DT_BF16}).FormatList({ge::FORMAT_ND}).IgnoreContiguous();
+        this->Input("w_w").ParamType(REQUIRED).DataTypeList({ge::DT_BF16}).FormatList({ge::FORMAT_ND}).IgnoreContiguous();
         this->Input("wb").ParamType(REQUIRED).DataTypeList({ge::DT_BF16}).FormatList({ge::FORMAT_ND}).IgnoreContiguous();
         this->Input("rope_sin")
             .ParamType(REQUIRED)

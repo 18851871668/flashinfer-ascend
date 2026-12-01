@@ -26,18 +26,18 @@ def test_repeated_mixed_amax_and_queue_wrap(npu_runtime, tokens):
     weight_scale = (2.0 ** torch.linspace(-3.0, 3.0, 4096, dtype=torch.float32))
     x = torch.randn(tokens, 5120, generator=generator).to(torch.bfloat16)
     qr = (torch.randn(tokens, 1280, generator=generator) * row_scale[:, None]).to(torch.bfloat16)
-    wqb = (torch.randn(4096, 1280, generator=generator) * weight_scale[:, None]
+    w_qb = (torch.randn(4096, 1280, generator=generator) * weight_scale[:, None]
            / math.sqrt(1280)).to(torch.bfloat16)
-    ww = (torch.randn(32, 5120, generator=generator) / math.sqrt(5120)).to(torch.bfloat16)
+    w_w = (torch.randn(32, 5120, generator=generator) / math.sqrt(5120)).to(torch.bfloat16)
     sin, cos = torch.randn(tokens, 64, generator=generator), torch.randn(tokens, 64, generator=generator)
-    args = (x.npu(), qr.npu(), wqb.npu(), ww.npu(), sin.npu(), cos.npu())
+    args = (x.npu(), qr.npu(), w_qb.npu(), w_w.npu(), sin.npu(), cos.npu())
     reference_rows = (0, 31, tokens - 1)
     references = {}
     for row in reference_rows:
         with torch.no_grad():
             references[row] = tuple(
                 tensor.cpu().clone() for tensor in flashinfer.indexer_prologue_qw(
-                    x[row:row + 1].npu(), qr[row:row + 1].npu(), wqb.npu(), ww.npu(),
+                    x[row:row + 1].npu(), qr[row:row + 1].npu(), w_qb.npu(), w_w.npu(),
                     sin[row:row + 1].npu(), cos[row:row + 1].npu()))
     first = None
     for repeat in range(4):

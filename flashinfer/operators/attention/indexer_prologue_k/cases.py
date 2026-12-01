@@ -18,23 +18,23 @@ def _full_storage_view(torch, tensor):
     return torch.as_strided(tensor, (elements,), (1,), 0)
 
 
-def golden(torch, latent, wk, norm_weight, rope_cos, rope_sin, indices,
-           k_cache, k_scale_cache, norm_eps):
+def golden(torch, latent, w_k, norm_weight_k, rope_sin, rope_cos, cache_index,
+           kv_cache, kv_scale_cache, norm_eps):
     """Return updated full cache backings on CPU, including untouched gaps."""
     tokens = int(latent.shape[0])
-    blocks, slots = int(k_cache.shape[0]), int(k_cache.shape[1])
-    key_storage = _full_storage_view(torch, k_cache).clone()
-    scale_storage = _full_storage_view(torch, k_scale_cache).clone()
-    updated_key = torch.as_strided(key_storage, k_cache.shape, k_cache.stride(),
-                                   k_cache.storage_offset())
-    updated_scale = torch.as_strided(scale_storage, k_scale_cache.shape,
-                                     k_scale_cache.stride(), k_scale_cache.storage_offset())
+    blocks, slots = int(kv_cache.shape[0]), int(kv_cache.shape[1])
+    key_storage = _full_storage_view(torch, kv_cache).clone()
+    scale_storage = _full_storage_view(torch, kv_scale_cache).clone()
+    updated_key = torch.as_strided(key_storage, kv_cache.shape, kv_cache.stride(),
+                                   kv_cache.storage_offset())
+    updated_scale = torch.as_strided(scale_storage, kv_scale_cache.shape,
+                                     kv_scale_cache.stride(), kv_scale_cache.storage_offset())
     if tokens == 0:
         return key_storage, scale_storage
 
-    projected = torch.matmul(latent.float(), wk.float().t()).to(torch.bfloat16)
-    gamma = norm_weight.float()
-    pairs = indices.detach().cpu().tolist()
+    projected = torch.matmul(latent.float(), w_k.float().t()).to(torch.bfloat16)
+    gamma = norm_weight_k.float()
+    pairs = cache_index.detach().cpu().tolist()
     for row in range(tokens):
         normalized_bf16 = projected[row]
         values = normalized_bf16.float()
@@ -78,10 +78,10 @@ def make_inputs(torch, *, tokens=17, blocks=5, slots=7, key_stride=None,
     norm_dtype = torch.bfloat16 if norm_dtype is None else norm_dtype
     generator = torch.Generator(device="cpu").manual_seed(seed + tokens)
     latent = torch.randn(tokens, 512, generator=generator).to(torch.bfloat16)
-    wk = (torch.randn(HEAD_DIM, 512, generator=generator) / math.sqrt(512)).to(torch.bfloat16)
-    norm_weight = torch.randn(HEAD_DIM, generator=generator)
-    norm_weight = (norm_weight if norm_dtype == torch.float32
-                   else norm_weight.to(torch.bfloat16))
+    w_k = (torch.randn(HEAD_DIM, 512, generator=generator) / math.sqrt(512)).to(torch.bfloat16)
+    norm_weight_k = torch.randn(HEAD_DIM, generator=generator)
+    norm_weight_k = (norm_weight_k if norm_dtype == torch.float32
+                   else norm_weight_k.to(torch.bfloat16))
     rope_sin = torch.randn(tokens, 1, 1, ROPE_DIM, generator=generator)
     rope_cos = torch.randn(tokens, 1, 1, ROPE_DIM, generator=generator)
     # Tests stay inside the supported input domain: valid rows use distinct
@@ -92,13 +92,13 @@ def make_inputs(torch, *, tokens=17, blocks=5, slots=7, key_stride=None,
     addresses = [(block, slot) for block in range(blocks) for slot in range(slots)]
     chosen = torch.randperm(len(addresses), generator=generator)[:valid].tolist()
     rows = [addresses[index] for index in chosen]
-    indices = torch.zeros(tokens, 2, dtype=torch.int32)
+    cache_index = torch.zeros(tokens, 2, dtype=torch.int32)
     for offset, (block, slot) in enumerate(rows):
-        indices[offset + (1 if pad else 0)] = torch.tensor([block, slot], dtype=torch.int32)
+        cache_index[offset + (1 if pad else 0)] = torch.tensor([block, slot], dtype=torch.int32)
     # Exact [-1,-1] padding rows remain in the supported domain.
     if pad:
-        indices[0] = torch.tensor([-1, -1], dtype=torch.int32)
-        indices[-1] = torch.tensor([-1, -1], dtype=torch.int32)
+        cache_index[0] = torch.tensor([-1, -1], dtype=torch.int32)
+        cache_index[-1] = torch.tensor([-1, -1], dtype=torch.int32)
     key_block_stride = slots * HEAD_DIM + 9 if key_stride is None else key_stride
     scale_block_stride = slots + 3 if scale_stride is None else scale_stride
     key_storage = torch.randint(
@@ -110,11 +110,11 @@ def make_inputs(torch, *, tokens=17, blocks=5, slots=7, key_stride=None,
                                 (key_block_stride, HEAD_DIM, HEAD_DIM, 1), 3)
     scale_view = torch.as_strided(scale_storage, (blocks, slots, 1, 1),
                                   (scale_block_stride, 1, 1, 1), 2)
-    expected = golden(torch, latent, wk, norm_weight, rope_cos, rope_sin, indices,
+    expected = golden(torch, latent, w_k, norm_weight_k, rope_sin, rope_cos, cache_index,
                       key_view, scale_view, 1e-6)
-    return dict(latent=latent, wk=wk, norm_weight=norm_weight, rope_sin=rope_sin,
-                rope_cos=rope_cos, indices=indices, k_cache=key_view,
-                k_scale_cache=scale_view, norm_eps=1e-6), expected
+    return dict(latent=latent, w_k=w_k, norm_weight_k=norm_weight_k, rope_sin=rope_sin,
+                rope_cos=rope_cos, cache_index=cache_index, kv_cache=key_view,
+                kv_scale_cache=scale_view, norm_eps=1e-6), expected
 
 
 def sample(torch, torch_npu, *, tokens=17, blocks=5, slots=7, key_stride=None,
@@ -125,15 +125,15 @@ def sample(torch, torch_npu, *, tokens=17, blocks=5, slots=7, key_stride=None,
     cpu, expected = make_inputs(
         torch, tokens=tokens, blocks=blocks, slots=slots, key_stride=key_stride,
         scale_stride=scale_stride, norm_dtype=norm_dtype, seed=seed)
-    key_cpu, scale_cpu = cpu["k_cache"], cpu["k_scale_cache"]
+    key_cpu, scale_cpu = cpu["kv_cache"], cpu["kv_scale_cache"]
     key_storage = _full_storage_view(torch, key_cpu).npu()
     scale_storage = _full_storage_view(torch, scale_cpu).npu()
     key = torch.as_strided(key_storage, key_cpu.shape, key_cpu.stride(),
                            key_cpu.storage_offset())
     scale = torch.as_strided(scale_storage, scale_cpu.shape, scale_cpu.stride(),
                              scale_cpu.storage_offset())
-    args = (cpu["latent"].npu(), cpu["wk"].npu(), cpu["norm_weight"].npu(),
-            cpu["rope_cos"].npu(), cpu["rope_sin"].npu(), cpu["indices"].npu(),
+    args = (cpu["latent"].npu(), cpu["w_k"].npu(), cpu["norm_weight_k"].npu(),
+            cpu["rope_cos"].npu(), cpu["rope_sin"].npu(), cpu["cache_index"].npu(),
             key, scale)
     return args, dict(norm_eps=cpu["norm_eps"]), expected
 

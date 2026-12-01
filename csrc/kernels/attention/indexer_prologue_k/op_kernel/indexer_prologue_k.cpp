@@ -107,8 +107,8 @@ public:
     using CType = MatmulType<TPosition::GM, CubeFormat::ND, bfloat16_t>;
     using BiasType = MatmulType<TPosition::GM, CubeFormat::ND, float>;
 
-    __aicore__ inline void Init(GM_ADDR latent, GM_ADDR wk, GM_ADDR normWeight, GM_ADDR ropeCos, GM_ADDR ropeSin,
-                                GM_ADDR indices, GM_ADDR kCache, GM_ADDR kScaleCache, GM_ADDR workspace,
+    __aicore__ inline void Init(GM_ADDR latent, GM_ADDR w_k, GM_ADDR norm_weight_k, GM_ADDR rope_sin, GM_ADDR rope_cos,
+                                GM_ADDR cache_index, GM_ADDR kv_cache, GM_ADDR kv_scale_cache, GM_ADDR workspace,
                                 const optiling::IndexerPrologueKFullFusionTilingData& tilingData)
     {
         totalRows = tilingData.totalRows;
@@ -122,19 +122,19 @@ public:
         scaleSlotStride = tilingData.kScaleSlotStride;
         mmTiling = tilingData.mmTiling;
         latentArgs = latent;
-        indicesArgs = indices;
+        indicesArgs = cache_index;
         workspaceArgs = workspace;
-        normWeightArgs = normWeight;
+        normWeightArgs = norm_weight_k;
 
-        wkGm.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(wk),
+        wkGm.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(w_k),
                              HEAD_DIM * INPUT_DIM); // scalar-review: layout-view; typed GM view
-        normGm.SetGlobalBuffer(reinterpret_cast<__gm__ NormWeightT*>(normWeight),
+        normGm.SetGlobalBuffer(reinterpret_cast<__gm__ NormWeightT*>(norm_weight_k),
                                HEAD_DIM); // scalar-review: layout-view; typed GM view
-        normGmF32.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(normWeight),
+        normGmF32.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(norm_weight_k),
                                   HEAD_DIM); // scalar-review: layout-view; typed GM view
-        cosGm.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(ropeCos),
+        cosGm.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(rope_cos),
                               totalRows * ROPE_DIM); // scalar-review: layout-view; typed GM view
-        sinGm.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(ropeSin),
+        sinGm.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(rope_sin),
                               totalRows * ROPE_DIM); // scalar-review: layout-view; typed GM view
         const int32_t nb = tilingData.numBatch;
         const int32_t ns = tilingData.numSlotPerBatch;
@@ -144,9 +144,9 @@ public:
         const uint64_t scaleSpan = nb > 0 && ns > 0 ? static_cast<uint64_t>(nb - 1) * scaleBlockStride +
                                                           static_cast<uint64_t>(ns - 1) * scaleSlotStride + 1 :
                                                       0;
-        kCacheGm.SetGlobalBuffer(reinterpret_cast<__gm__ int8_t*>(kCache),
+        kvCacheGm.SetGlobalBuffer(reinterpret_cast<__gm__ int8_t*>(kv_cache),
                                  keySpan); // scalar-review: layout-view; strided cache view
-        kScaleGm.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(kScaleCache),
+        kvScaleGm.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(kv_scale_cache),
                                  scaleSpan); // scalar-review: layout-view; strided cache view
 
         pipe.InitBuffer(inQueX, 1, BASE_M * HEAD_DIM * sizeof(bfloat16_t));
@@ -484,8 +484,8 @@ private:
                 static_cast<uint64_t>(b) * scaleBlockStride + static_cast<uint64_t>(s) * scaleSlotStride;
             DataCopyExtParams cpQ{1, HEAD_DIM * sizeof(int8_t), 0, 0, 0};
             DataCopyExtParams cpS{1, sizeof(half), 0, 0, 0};
-            DataCopyPad(kCacheGm[keyOffset], q8, cpQ);
-            DataCopyPad(kScaleGm[scaleOffset], s16, cpS);
+            DataCopyPad(kvCacheGm[keyOffset], q8, cpQ);
+            DataCopyPad(kvScaleGm[scaleOffset], s16, cpS);
             // Source slots remain allocated until both cache writes complete.
             const event_t copyOutDone = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE3_V));
             SetFlag<HardEvent::MTE3_V>(copyOutDone);
@@ -526,8 +526,8 @@ private:
     GlobalTensor<float> cosGm;
     GlobalTensor<float> sinGm;
     GlobalTensor<int32_t> idxGm;
-    GlobalTensor<int8_t> kCacheGm;
-    GlobalTensor<half> kScaleGm;
+    GlobalTensor<int8_t> kvCacheGm;
+    GlobalTensor<half> kvScaleGm;
     GlobalTensor<bfloat16_t> mmWorkspaceGm;
     GM_ADDR latentArgs = nullptr;
     GM_ADDR indicesArgs = nullptr;
@@ -547,19 +547,19 @@ private:
 };
 } // namespace
 
-extern "C" __global__ __aicore__ void fi_indexer_prologue_k(GM_ADDR latent, GM_ADDR wk, GM_ADDR norm_weight,
-                                                                     GM_ADDR rope_cos, GM_ADDR rope_sin,
-                                                                     GM_ADDR indices, GM_ADDR k_cache,
-                                                                     GM_ADDR k_scale_cache, GM_ADDR k_cache_out,
-                                                                     GM_ADDR k_scale_cache_out, GM_ADDR workspace,
+extern "C" __global__ __aicore__ void fi_indexer_prologue_k(GM_ADDR latent, GM_ADDR w_k, GM_ADDR norm_weight_k,
+                                                                     GM_ADDR rope_sin, GM_ADDR rope_cos,
+                                                                     GM_ADDR cache_index, GM_ADDR kv_cache,
+                                                                     GM_ADDR kv_scale_cache, GM_ADDR kv_cache_out,
+                                                                     GM_ADDR kv_scale_cache_out, GM_ADDR workspace,
                                                                      GM_ADDR tiling)
 {
-    (void)k_cache;
-    (void)k_scale_cache;
+    (void)kv_cache;
+    (void)kv_scale_cache;
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_1);
     GET_TILING_DATA_WITH_STRUCT(optiling::IndexerPrologueKFullFusionTilingData, tilingData, tiling);
     KernelIndexerPrologueKFullFusion op;
-    op.Init(latent, wk, norm_weight, rope_cos, rope_sin, indices, k_cache_out, k_scale_cache_out, workspace,
+    op.Init(latent, w_k, norm_weight_k, rope_sin, rope_cos, cache_index, kv_cache_out, kv_scale_cache_out, workspace,
             tilingData);
     op.Process();
 }

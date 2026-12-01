@@ -35,12 +35,12 @@ def dense_admission(recipe, signature):
         "qr": signature.shapes[1],
         "activation_q": (tokens, DIM_QR),
         "weight_q": (DIM_Q, DIM_QR),
-        "wqb": (DIM_Q, DIM_QR),
+        "w_qb": (DIM_Q, DIM_QR),
         "weight_scale": (DIM_Q,),
         "activation_scale": (tokens,),
         "qb": (tokens, DIM_Q),
         "x": signature.shapes[0],
-        "ww": signature.shapes[3],
+        "w_w": signature.shapes[3],
         "wb": (tokens, N_HEADS),
         "rope_sin": signature.shapes[4],
         "rope_cos": signature.shapes[5],
@@ -50,13 +50,13 @@ def dense_admission(recipe, signature):
     }
     dtypes = {
         "qr": "bfloat16", "activation_q": "int8", "weight_q": "int8",
-        "wqb": "bfloat16", "weight_scale": "float32", "activation_scale": "float32",
-        "qb": "bfloat16", "x": "bfloat16", "ww": "bfloat16", "wb": "bfloat16",
+        "w_qb": "bfloat16", "weight_scale": "float32", "activation_scale": "float32",
+        "qb": "bfloat16", "x": "bfloat16", "w_w": "bfloat16", "wb": "bfloat16",
         "rope_sin": "float32", "rope_cos": "float32", "q": "int8",
         "q_scale": "float16", "w": "float16",
     }
     if signature.physical_layouts[2] != "ND":
-        return ("dense QW requires a physical ND wqb",)
+        return ("dense QW requires a physical ND w_qb",)
     try:
         recipe.validate_tensor_metadata(shapes=shapes, dtypes=dtypes)
         recipe.validate_attributes({"w_scale": softmax_scale * (32 ** -0.5)})
@@ -69,7 +69,7 @@ def dense_admission(recipe, signature):
 class IndexerPrologueQwDenseRunner:
     native: object
 
-    def __call__(self, x, qr, wqb, ww, rope_sin, rope_cos, q, q_scale, w, *,
+    def __call__(self, x, qr, w_qb, w_w, rope_sin, rope_cos, q, q_scale, w, *,
                  softmax_scale):
         import torch
 
@@ -82,8 +82,8 @@ class IndexerPrologueQwDenseRunner:
         qb = _scratch(torch, (tokens, DIM_Q), torch.bfloat16, device)
         wb = _scratch(torch, (tokens, N_HEADS), torch.bfloat16, device)
         return self.native(
-            qr, activation_q, weight_q, wqb, weight_scale, activation_scale, qb,
-            x, ww, wb, rope_sin, rope_cos, q, q_scale, w,
+            qr, activation_q, weight_q, w_qb, weight_scale, activation_scale, qb,
+            x, w_w, wb, rope_sin, rope_cos, q, q_scale, w,
             w_scale=softmax_scale * (32 ** -0.5),
         )
 

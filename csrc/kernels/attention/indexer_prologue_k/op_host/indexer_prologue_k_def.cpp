@@ -32,40 +32,40 @@ public:
     explicit FI_PACKAGE_OP_TYPE(const char* name) : OpDef(name)
     {
         this->Input("latent").ParamType(REQUIRED).DataTypeList({ge::DT_BF16}).FormatList({ge::FORMAT_ND}).IgnoreContiguous();
-        this->Input("wk").ParamType(REQUIRED).DataTypeList({ge::DT_BF16}).FormatList({ge::FORMAT_ND}).IgnoreContiguous();
-        this->Input("norm_weight")
+        this->Input("w_k").ParamType(REQUIRED).DataTypeList({ge::DT_BF16}).FormatList({ge::FORMAT_ND}).IgnoreContiguous();
+        this->Input("norm_weight_k")
             .ParamType(REQUIRED)
             .DataType({ge::DT_BF16, ge::DT_FLOAT})
             .Format({ge::FORMAT_ND, ge::FORMAT_ND})
             .UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND})
             .AutoContiguous();
-        this->Input("rope_cos")
-            .ParamType(REQUIRED)
-            .DataTypeList({ge::DT_FLOAT})
-            .FormatList({ge::FORMAT_ND})
-            .IgnoreContiguous();
         this->Input("rope_sin")
             .ParamType(REQUIRED)
             .DataTypeList({ge::DT_FLOAT})
             .FormatList({ge::FORMAT_ND})
             .IgnoreContiguous();
-        this->Input("indices")
+        this->Input("rope_cos")
+            .ParamType(REQUIRED)
+            .DataTypeList({ge::DT_FLOAT})
+            .FormatList({ge::FORMAT_ND})
+            .IgnoreContiguous();
+        this->Input("cache_index")
             .ParamType(REQUIRED)
             .DataTypeList({ge::DT_INT32})
             .FormatList({ge::FORMAT_ND})
             .IgnoreContiguous();
-        this->Input("k_cache")
+        this->Input("kv_cache")
             .ParamType(REQUIRED)
             .DataTypeList({ge::DT_INT8})
             .FormatList({ge::FORMAT_ND})
             .IgnoreContiguous();
-        this->Input("k_scale_cache")
+        this->Input("kv_scale_cache")
             .ParamType(REQUIRED)
             .DataTypeList({ge::DT_FLOAT16})
             .FormatList({ge::FORMAT_ND})
             .IgnoreContiguous();
-        this->Output("k_cache_out").ParamType(REQUIRED).DataTypeList({ge::DT_INT8}).FormatList({ge::FORMAT_ND});
-        this->Output("k_scale_cache_out")
+        this->Output("kv_cache_out").ParamType(REQUIRED).DataTypeList({ge::DT_INT8}).FormatList({ge::FORMAT_ND});
+        this->Output("kv_scale_cache_out")
             .ParamType(REQUIRED)
             .DataTypeList({ge::DT_FLOAT16})
             .FormatList({ge::FORMAT_ND});

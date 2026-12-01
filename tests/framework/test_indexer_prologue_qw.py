@@ -45,8 +45,8 @@ def test_fake_shapes_dtypes_and_dispatch():
 def test_native_abi_and_graph_capability_are_exact():
     dense = load_contract(DENSE_ID)[1]
     expected = (
-        "qr", "activation_q", "weight_q", "wqb", "weight_scale", "activation_scale",
-        "qb", "x", "ww", "wb", "rope_sin", "rope_cos", "q", "q_scale", "w",
+        "qr", "activation_q", "weight_q", "w_qb", "weight_scale", "activation_scale",
+        "qb", "x", "w_w", "wb", "rope_sin", "rope_cos", "q", "q_scale", "w",
     )
     assert dense.tensor_parameter_names == expected
     bound = DENSE.bind()

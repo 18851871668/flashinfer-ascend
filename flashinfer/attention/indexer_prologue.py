@@ -71,14 +71,14 @@ def _ensure_nd(tensor, name):
 
 
 def validate_indexer_prologue_k_static(
-        latent, wk, norm_weight, rope_cos, rope_sin, indices, k_cache,
-        k_scale_cache, norm_eps, *, check_device=True):
+        latent, w_k, norm_weight_k, rope_sin, rope_cos, cache_index, kv_cache,
+        kv_scale_cache, norm_eps, *, check_device=True):
     """Static shape/dtype/stride contract; never reads slot values."""
     import math
     import torch
 
-    tensors = (latent, wk, norm_weight, rope_cos, rope_sin, indices,
-               k_cache, k_scale_cache)
+    tensors = (latent, w_k, norm_weight_k, rope_cos, rope_sin, cache_index,
+               kv_cache, kv_scale_cache)
     if any(not isinstance(tensor, torch.Tensor) for tensor in tensors):
         raise TypeError("IndexerPrologueK requires torch.Tensor arguments")
     if check_device:
@@ -90,25 +90,25 @@ def validate_indexer_prologue_k_static(
     if len(latent.shape) != 2 or int(latent.shape[1]) != 512:
         raise ValueError("latent must be [T,512]")
     tokens = int(latent.shape[0])
-    if _dtype_name(latent) != "bfloat16" or _dtype_name(wk) != "bfloat16":
-        raise ValueError("latent and wk must be bfloat16")
-    if tuple(wk.shape) != (128, 512):
-        raise ValueError("wk must be [128,512]")
-    if _dtype_name(norm_weight) not in ("bfloat16", "float32"):
-        raise ValueError("norm_weight must be bfloat16 or float32")
-    if tuple(norm_weight.shape) != (128,):
-        raise ValueError("norm_weight must contain 128 elements")
-    if _dtype_name(rope_cos) != "float32" or _dtype_name(rope_sin) != "float32":
-        raise ValueError("rope_cos and rope_sin must be float32")
-    if tuple(rope_cos.shape) != (tokens, 1, 1, K_ROPE_DIM):
-        raise ValueError("rope_cos must be [T,1,1,64]")
+    if _dtype_name(latent) != "bfloat16" or _dtype_name(w_k) != "bfloat16":
+        raise ValueError("latent and w_k must be bfloat16")
+    if tuple(w_k.shape) != (128, 512):
+        raise ValueError("w_k must be [128,512]")
+    if _dtype_name(norm_weight_k) not in ("bfloat16", "float32"):
+        raise ValueError("norm_weight_k must be bfloat16 or float32")
+    if tuple(norm_weight_k.shape) != (128,):
+        raise ValueError("norm_weight_k must contain 128 elements")
+    if _dtype_name(rope_sin) != "float32" or _dtype_name(rope_cos) != "float32":
+        raise ValueError("rope_sin and rope_cos must be float32")
     if tuple(rope_sin.shape) != (tokens, 1, 1, K_ROPE_DIM):
         raise ValueError("rope_sin must be [T,1,1,64]")
-    if _dtype_name(indices) != "int32" or tuple(indices.shape) != (tokens, 2):
+    if tuple(rope_cos.shape) != (tokens, 1, 1, K_ROPE_DIM):
+        raise ValueError("rope_cos must be [T,1,1,64]")
+    if _dtype_name(cache_index) != "int32" or tuple(cache_index.shape) != (tokens, 2):
         raise ValueError("cache_index must be int32 [T,2]")
-    blocks, slots = _validate_cache(torch, k_cache, "kv_cache", "int8", K_CACHE_LAST_DIM)
+    blocks, slots = _validate_cache(torch, kv_cache, "kv_cache", "int8", K_CACHE_LAST_DIM)
     scale_blocks, scale_slots = _validate_cache(
-        torch, k_scale_cache, "kv_scale_cache", "float16", 1)
+        torch, kv_scale_cache, "kv_scale_cache", "float16", 1)
     if (blocks, slots) != (scale_blocks, scale_slots):
         raise ValueError("kv_cache and kv_scale_cache must share [NB,NS]")
     if isinstance(norm_eps, bool) or not isinstance(norm_eps, (int, float)):
@@ -122,8 +122,8 @@ def validate_indexer_prologue_k_static(
     return tokens, blocks, slots
 
 
-def _validate_slots(indices, blocks, slots):
-    values = indices.detach().cpu().tolist()
+def _validate_slots(cache_index, blocks, slots):
+    values = cache_index.detach().cpu().tolist()
     for row, pair in enumerate(values):
         if not isinstance(pair, (list, tuple)) or len(pair) != 2:
             raise ValueError("cache_index row %d must contain [block_id,block_offset]" % row)
@@ -137,16 +137,16 @@ def _validate_slots(indices, blocks, slots):
 
 
 def validate_indexer_prologue_k_call(
-        latent, wk, norm_weight, rope_cos, rope_sin, indices, k_cache,
-        k_scale_cache, norm_eps):
+        latent, w_k, norm_weight_k, rope_sin, rope_cos, cache_index, kv_cache,
+        kv_scale_cache, norm_eps):
     """Shared eager/meta/direct contract for the rich K entry.
 
     Returns None for T=0 after static checks; otherwise validates the slot
     values before any AOT load or native dispatch.
     """
     tokens, blocks, slots = validate_indexer_prologue_k_static(
-        latent, wk, norm_weight, rope_cos, rope_sin, indices, k_cache,
-        k_scale_cache, norm_eps)
+        latent, w_k, norm_weight_k, rope_sin, rope_cos, cache_index, kv_cache,
+        kv_scale_cache, norm_eps)
     if tokens == 0:
         return None
     import torch_npu
@@ -155,7 +155,7 @@ def validate_indexer_prologue_k_call(
         # treats (-1,-1) as padding; invalid addresses remain outside the
         # supported input domain.
         return tokens
-    _validate_slots(indices, blocks, slots)
+    _validate_slots(cache_index, blocks, slots)
     return tokens
 
 
@@ -176,7 +176,7 @@ def indexer_prologue_k(
     # hints are accepted for ABI compatibility and intentionally unused.
     del kernel_id, backend
     tokens = validate_indexer_prologue_k_static(
-        latent, w_k, norm_weight_k, rope_cos, rope_sin, cache_index, kv_cache,
+        latent, w_k, norm_weight_k, rope_sin, rope_cos, cache_index, kv_cache,
         kv_scale_cache, norm_eps)[0]
     if tokens == 0:
         return None

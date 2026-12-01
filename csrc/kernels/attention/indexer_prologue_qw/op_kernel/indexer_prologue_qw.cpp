@@ -33,12 +33,10 @@ using AscendC::MatmulType;
 
 using aT = MatmulType<AscendC::TPosition::GM, CubeFormat::ND, int8_t>;
 using bT_Dense = MatmulType<AscendC::TPosition::GM, CubeFormat::ND, int8_t, true>;
-using bT_Prequant = MatmulType<AscendC::TPosition::GM, CubeFormat::NZ, int8_t, false>;
 using BiasT = MatmulType<AscendC::TPosition::GM, CubeFormat::ND, int32_t>;
 using cT = MatmulType<AscendC::TPosition::GM, CubeFormat::ND, int32_t>;
 
 using MT_Dense = matmul::MatmulImpl<aT, bT_Dense, cT, BiasT, CFG_MDL>;
-using MT_Prequant = matmul::MatmulImpl<aT, bT_Prequant, cT, BiasT, CFG_MDL>;
 using wA = MatmulType<AscendC::TPosition::GM, CubeFormat::ND, bfloat16_t>;
 using wB = MatmulType<AscendC::TPosition::GM, CubeFormat::ND, bfloat16_t, true>;
 using wC = MatmulType<AscendC::TPosition::GM, CubeFormat::ND, bfloat16_t>;
@@ -101,7 +99,7 @@ public:
     __aicore__ inline QuantGroupMatmul(MT& matmul)
         : mm(matmul)
     {}
-    __aicore__ inline void Init(GM_ADDR qr, GM_ADDR x, GM_ADDR weight, GM_ADDR wqb, GM_ADDR scale,
+    __aicore__ inline void Init(GM_ADDR qr, GM_ADDR x, GM_ADDR weight, GM_ADDR w_qb, GM_ADDR scale,
                                 GM_ADDR perTokenScale, GM_ADDR y, GM_ADDR xW, GM_ADDR weightW, GM_ADDR wOut,
                                 GM_ADDR ropeSin, GM_ADDR ropeCos, GM_ADDR q8, GM_ADDR qs, GM_ADDR w16,
                                 GM_ADDR workspace, QuantGroupMatmulCustomTilingData* tilingData,
@@ -129,7 +127,7 @@ private:
     GlobalTensor<int8_t> xGm;
     GlobalTensor<bfloat16_t> qrGm;
     GlobalTensor<int8_t> weightGm;
-    GlobalTensor<bfloat16_t> wqbGm;
+    GlobalTensor<bfloat16_t> w_qbGm;
     GlobalTensor<int32_t> biasGm;
     GlobalTensor<int32_t> mmOutGm;
     GlobalTensor<float> scaleGm;
@@ -173,7 +171,7 @@ private:
 };
 
 template <typename MT>
-__aicore__ inline void QuantGroupMatmul<MT>::Init(GM_ADDR qr, GM_ADDR x, GM_ADDR weight, GM_ADDR wqb, GM_ADDR scale,
+__aicore__ inline void QuantGroupMatmul<MT>::Init(GM_ADDR qr, GM_ADDR x, GM_ADDR weight, GM_ADDR w_qb, GM_ADDR scale,
                                                   GM_ADDR perTokenScale, GM_ADDR y, GM_ADDR xW, GM_ADDR weightW,
                                                   GM_ADDR wOut, GM_ADDR ropeSin, GM_ADDR ropeCos, GM_ADDR q8,
                                                   GM_ADDR qs, GM_ADDR w16, GM_ADDR workspace,
@@ -188,7 +186,7 @@ __aicore__ inline void QuantGroupMatmul<MT>::Init(GM_ADDR qr, GM_ADDR x, GM_ADDR
         reinterpret_cast<__gm__ int8_t*>(x)); // scalar-review: layout-view; typed GM view, vector/DMA access only
     weightGm.SetGlobalBuffer(
         reinterpret_cast<__gm__ int8_t*>(weight)); // scalar-review: layout-view; INT8 ND trans-B weight
-    wqbGm.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(wqb),
+    w_qbGm.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(w_qb),
                           4096ULL * 1280ULL); // scalar-review: layout-view; dense BF16 weight ND
     mmOutGm.SetGlobalBuffer(
         reinterpret_cast<__gm__ int32_t*>(GetUserWorkspace(workspace))); // scalar-review: layout-view; INT32 user CV workspace
@@ -345,7 +343,7 @@ __aicore__ inline void QuantGroupMatmul<MT>::ActivationDQ()
 template <typename MT>
 __aicore__ inline void QuantGroupMatmul<MT>::WeightDQ()
 {
-    DynamicQuantRows(wqbGm, weightGm, scaleGm, 4096);
+    DynamicQuantRows(w_qbGm, weightGm, scaleGm, 4096);
 }
 
 template <typename MT>
@@ -640,7 +638,7 @@ __aicore__ inline void CopyTiling(QuantGroupMatmulCustomTilingData* tiling, GM_A
 }
 
 template <typename MT>
-__aicore__ inline void RunQW(GM_ADDR qr, GM_ADDR x, GM_ADDR weight, GM_ADDR wqb, GM_ADDR scale, GM_ADDR perTokenScale,
+__aicore__ inline void RunQW(GM_ADDR qr, GM_ADDR x, GM_ADDR weight, GM_ADDR w_qb, GM_ADDR scale, GM_ADDR perTokenScale,
                              GM_ADDR y, GM_ADDR xW, GM_ADDR weightW, GM_ADDR wOut, GM_ADDR ropeSin, GM_ADDR ropeCos,
                              GM_ADDR q8, GM_ADDR qs, GM_ADDR w16, GM_ADDR workspace,
                              QuantGroupMatmulCustomTilingData* tilingData)
@@ -652,40 +650,29 @@ __aicore__ inline void RunQW(GM_ADDR qr, GM_ADDR x, GM_ADDR weight, GM_ADDR wqb,
         mm.Init(&tilingData->mmTilingData, &tPipe);
     }
     QuantGroupMatmul<MT> op(mm);
-    op.Init(qr, x, weight, wqb, scale, perTokenScale, y, xW, weightW, wOut, ropeSin, ropeCos, q8, qs, w16, workspace,
+    op.Init(qr, x, weight, w_qb, scale, perTokenScale, y, xW, weightW, wOut, ropeSin, ropeCos, q8, qs, w16, workspace,
             tilingData, &tPipe, tilingData->get_denseLayout() != 0);
     op.Process();
 }
 
 static __aicore__ inline void RunQwEntry(
-    GM_ADDR qr, GM_ADDR x, GM_ADDR weight, GM_ADDR wqb, GM_ADDR scale, GM_ADDR perTokenScale, GM_ADDR y,
+    GM_ADDR qr, GM_ADDR x, GM_ADDR weight, GM_ADDR w_qb, GM_ADDR scale, GM_ADDR perTokenScale, GM_ADDR y,
     GM_ADDR xW, GM_ADDR weightW, GM_ADDR wOut, GM_ADDR ropeSin, GM_ADDR ropeCos, GM_ADDR q8, GM_ADDR qs,
     GM_ADDR w16, GM_ADDR workspace, GM_ADDR tilingGm)
 {
     QuantGroupMatmulCustomTilingData tilingData = {};
     CopyTiling(&tilingData, tilingGm);
-    if (tilingData.get_denseLayout() != 0) {
-        RunQW<MT_Dense>(qr, x, weight, wqb, scale, perTokenScale, y, xW, weightW, wOut, ropeSin, ropeCos, q8, qs, w16,
-                        workspace, &tilingData);
-    } else {
-        RunQW<MT_Prequant>(qr, x, weight, wqb, scale, perTokenScale, y, xW, weightW, wOut, ropeSin, ropeCos, q8, qs,
-                           w16, workspace, &tilingData);
-    }
+    RunQW<MT_Dense>(qr, x, weight, w_qb, scale, perTokenScale, y, xW, weightW, wOut, ropeSin, ropeCos, q8, qs, w16,
+                    workspace, &tilingData);
 }
 
-// The package-level macro selects one literal CANN entry; both branches share
-// RunQwEntry, so the device algorithm has a single source of truth.
-#ifdef INDEXER_PROLOGUE_QW_PREQUANTIZED
-extern "C" __global__ __aicore__ void fi_indexer_prologue_qw_prequantized(
-#else
 extern "C" __global__ __aicore__ void fi_indexer_prologue_qw(
-#endif
-    GM_ADDR qr, GM_ADDR x, GM_ADDR weight, GM_ADDR wqb, GM_ADDR scale, GM_ADDR perTokenScale, GM_ADDR y, GM_ADDR xW,
+    GM_ADDR qr, GM_ADDR x, GM_ADDR weight, GM_ADDR w_qb, GM_ADDR scale, GM_ADDR perTokenScale, GM_ADDR y, GM_ADDR xW,
     GM_ADDR weightW, GM_ADDR wOut, GM_ADDR ropeSin, GM_ADDR ropeCos, GM_ADDR q8, GM_ADDR qs, GM_ADDR w16,
     GM_ADDR workspace, GM_ADDR tilingGm)
 {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
-    RunQwEntry(qr, x, weight, wqb, scale, perTokenScale, y, xW, weightW, wOut, ropeSin, ropeCos, q8, qs, w16,
+    RunQwEntry(qr, x, weight, w_qb, scale, perTokenScale, y, xW, weightW, wOut, ropeSin, ropeCos, q8, qs, w16,
                workspace, tilingGm);
 }
 #endif  // __CCE_AICORE__ == 220

@@ -48,23 +48,23 @@ def _quantize_query(torch, q):
     return q8, scale16.squeeze(-1)
 
 
-def _w_projection(torch, x, ww, softmax_scale):
-    projected = torch.matmul(x.to(torch.bfloat16), ww.t().to(torch.bfloat16))
+def _w_projection(torch, x, w_w, softmax_scale):
+    projected = torch.matmul(x.to(torch.bfloat16), w_w.t().to(torch.bfloat16))
     return (projected.float() * (softmax_scale * N_HEADS ** -0.5)).to(torch.float16)
 
 
-def golden(torch, x, qr, wqb, ww, rope_sin, rope_cos,
+def golden(torch, x, qr, w_qb, w_w, rope_sin, rope_cos,
            softmax_scale=DEFAULT_SOFTMAX_SCALE):
     """CPU-only production-order reference for the dense public entry."""
     tokens = qr.shape[0]
-    weight_q, weight_scale = _dynamic_quant(torch, wqb)
+    weight_q, weight_scale = _dynamic_quant(torch, w_qb)
     activation_q, activation_scale = _dynamic_quant(torch, qr)
     accumulated = torch.matmul(activation_q.int(), weight_q.int().t())
     dequant = (accumulated.float() * (activation_scale[:, None] * weight_scale[None, :]))
     projected = dequant.to(torch.bfloat16).view(tokens, N_HEADS, HEAD_DIM)
     roped = _rope_tail(torch, projected, rope_sin, rope_cos)
     q8, q_scale = _quantize_query(torch, roped)
-    w = _w_projection(torch, x, ww, softmax_scale)
+    w = _w_projection(torch, x, w_w, softmax_scale)
     return q8, q_scale, w
 
 
@@ -95,12 +95,12 @@ def sample(torch, torch_npu, *, tokens=48, seed=20261119,
     generator = torch.Generator(device="cpu").manual_seed(seed + tokens)
     x = torch.randn(tokens, DIM_X, generator=generator).to(torch.bfloat16)
     qr = _unit_amax(torch, torch.randn(tokens, DIM_QR, generator=generator).to(torch.bfloat16))
-    wqb = _unit_amax(torch, (torch.randn(DIM_Q, DIM_QR, generator=generator)
+    w_qb = _unit_amax(torch, (torch.randn(DIM_Q, DIM_QR, generator=generator)
                              / math.sqrt(DIM_QR)).to(torch.bfloat16))
-    ww = (torch.randn(N_HEADS, DIM_X, generator=generator) / math.sqrt(DIM_X)).to(torch.bfloat16)
+    w_w = (torch.randn(N_HEADS, DIM_X, generator=generator) / math.sqrt(DIM_X)).to(torch.bfloat16)
     rope_sin, rope_cos = _rope_tables(torch, tokens, generator)
-    expected = golden(torch, x, qr, wqb, ww, rope_sin, rope_cos, softmax_scale)
-    args = (x.npu(), qr.npu(), wqb.npu(), ww.npu(), rope_sin.npu(), rope_cos.npu())
+    expected = golden(torch, x, qr, w_qb, w_w, rope_sin, rope_cos, softmax_scale)
+    args = (x.npu(), qr.npu(), w_qb.npu(), w_w.npu(), rope_sin.npu(), rope_cos.npu())
     return args, dict(softmax_scale=softmax_scale), expected
 
 

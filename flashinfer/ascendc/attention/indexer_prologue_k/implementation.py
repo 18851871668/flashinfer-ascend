@@ -75,25 +75,25 @@ IMPLEMENTATIONS = _mark_capture_safe(AscendCImplementation.for_targets(
     binding=NativeBinding(
         tensors=(
             TensorParameter(name="latent", role="input", dtype="bfloat16", shape=("T", 512)),
-            TensorParameter(name="wk", role="input", dtype="bfloat16", shape=(128, 512)),
-            TensorParameter(name="norm_weight", role="input", dtype="bfloat16", shape=(128,)),
-            TensorParameter(name="rope_cos", role="input", dtype="float32", shape=("T", 64)),
+            TensorParameter(name="w_k", role="input", dtype="bfloat16", shape=(128, 512)),
+            TensorParameter(name="norm_weight_k", role="input", dtype="bfloat16", shape=(128,)),
             TensorParameter(name="rope_sin", role="input", dtype="float32", shape=("T", 64)),
-            TensorParameter(name="indices", role="input", dtype="int32", shape=("T", 2)),
-            _cache("k_cache", "input", "int8", ("NB", "NS", 1, 128)),
-            _cache("k_scale_cache", "input", "float16", ("NB", "NS", 1, 1)),
-            _cache("k_cache_out", "output", "int8", ("NB", "NS", 1, 128), "k_cache"),
-            _cache("k_scale_cache_out", "output", "float16", ("NB", "NS", 1, 1),
-                   "k_scale_cache"),
+            TensorParameter(name="rope_cos", role="input", dtype="float32", shape=("T", 64)),
+            TensorParameter(name="cache_index", role="input", dtype="int32", shape=("T", 2)),
+            _cache("kv_cache", "input", "int8", ("P", "B", 1, 128)),
+            _cache("kv_scale_cache", "input", "float16", ("P", "B", 1, 1)),
+            _cache("kv_cache_out", "output", "int8", ("P", "B", 1, 128), "kv_cache"),
+            _cache("kv_scale_cache_out", "output", "float16", ("P", "B", 1, 1),
+                   "kv_scale_cache"),
         ),
         dimensions=(
             ShapeConstraint("T", 1, 1048576),
-            ShapeConstraint("NB", 1, 1048576),
-            ShapeConstraint("NS", 1, 1048576),
+            ShapeConstraint("P", 1, 1048576),
+            ShapeConstraint("B", 1, 1048576),
         ),
         dtype_signatures=(
-            # Base signature first: OpDef order latent, wk, norm_weight, rope_cos,
-            # rope_sin, indices, k_cache, k_scale_cache, k_cache_out, k_scale_cache_out.
+            # Base signature first: OpDef order latent, w_k, norm_weight_k, rope_sin,
+            # rope_cos, cache_index, kv_cache, kv_scale_cache, kv_cache_out, kv_scale_cache_out.
             ("bfloat16", "bfloat16", "bfloat16", "float32", "float32", "int32",
              "int8", "float16", "int8", "float16"),
             ("bfloat16", "bfloat16", "float32", "float32", "float32", "int32",

@@ -24,7 +24,7 @@ def _dispatch(latent, w_k, norm_weight_k, rope_sin, rope_cos, cache_index,
     )
 
     tokens = validate_indexer_prologue_k_call(
-        latent, w_k, norm_weight_k, rope_cos, rope_sin, cache_index,
+        latent, w_k, norm_weight_k, rope_sin, rope_cos, cache_index,
         kv_cache, kv_scale_cache, norm_eps)
     if tokens is None:
         return None
@@ -32,7 +32,7 @@ def _dispatch(latent, w_k, norm_weight_k, rope_sin, rope_cos, cache_index,
     sin_view = _ensure_nd(rope_sin.view(tokens, 64), "rope_sin")
     kv_cache = _ensure_nd(kv_cache, "kv_cache")
     kv_scale_cache = _ensure_nd(kv_scale_cache, "kv_scale_cache")
-    tensors = (latent, w_k, norm_weight_k, cos_view, sin_view, cache_index,
+    tensors = (latent, w_k, norm_weight_k, sin_view, cos_view, cache_index,
                kv_cache, kv_scale_cache, kv_cache, kv_scale_cache)
     signature = build_signature(
         OP, tensors,
@@ -55,7 +55,7 @@ def _meta(latent, w_k, norm_weight_k, rope_sin, rope_cos, cache_index,
     from flashinfer.attention.indexer_prologue import validate_indexer_prologue_k_static
 
     validate_indexer_prologue_k_static(
-        latent, w_k, norm_weight_k, rope_cos, rope_sin, cache_index, kv_cache,
+        latent, w_k, norm_weight_k, rope_sin, rope_cos, cache_index, kv_cache,
         kv_scale_cache, norm_eps, check_device=False)
     return None
 

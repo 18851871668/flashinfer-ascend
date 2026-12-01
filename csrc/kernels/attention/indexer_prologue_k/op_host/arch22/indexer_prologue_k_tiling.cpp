@@ -45,29 +45,29 @@ ge::graphStatus CheckShapes(gert::TilingContext* context, int64_t& tokens, int64
         OP_CHECK_NULL_WITH_CONTEXT(context, context->GetInputDesc(i));
     }
     const auto& latent = context->GetInputShape(0)->GetStorageShape();
-    const auto& wk = context->GetInputShape(1)->GetStorageShape();
+    const auto& w_k = context->GetInputShape(1)->GetStorageShape();
     const auto& norm = context->GetInputShape(2)->GetStorageShape();
-    const auto& cos = context->GetInputShape(3)->GetStorageShape();
-    const auto& sin = context->GetInputShape(4)->GetStorageShape();
-    const auto& indices = context->GetInputShape(5)->GetStorageShape();
+    const auto& sin = context->GetInputShape(3)->GetStorageShape();
+    const auto& cos = context->GetInputShape(4)->GetStorageShape();
+    const auto& cache_index = context->GetInputShape(5)->GetStorageShape();
     const auto& cache = context->GetInputShape(6)->GetStorageShape();
     const auto& scale = context->GetInputShape(7)->GetStorageShape();
     OP_CHECK_IF(latent.GetDimNum() != 2 || latent.GetDim(1) != INPUT_DIM,
                 OP_LOGE(context->GetNodeName(), "latent must be [T,512]"), return ge::GRAPH_FAILED);
-    OP_CHECK_IF(wk.GetDimNum() != 2 || wk.GetDim(0) != HEAD_DIM || wk.GetDim(1) != INPUT_DIM,
-                OP_LOGE(context->GetNodeName(), "wk must be [128,512]"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(w_k.GetDimNum() != 2 || w_k.GetDim(0) != HEAD_DIM || w_k.GetDim(1) != INPUT_DIM,
+                OP_LOGE(context->GetNodeName(), "w_k must be [128,512]"), return ge::GRAPH_FAILED);
     OP_CHECK_IF(norm.GetShapeSize() != HEAD_DIM,
-                OP_LOGE(context->GetNodeName(), "norm_weight must contain 128 elements"), return ge::GRAPH_FAILED);
+                OP_LOGE(context->GetNodeName(), "norm_weight_k must contain 128 elements"), return ge::GRAPH_FAILED);
     tokens = latent.GetDim(0);
     OP_CHECK_IF(cos.GetDimNum() != 2 || cos.GetDim(0) != tokens || cos.GetDim(1) != ROPE_DIM,
-                OP_LOGE(context->GetNodeName(), "rope_cos must be [T,64]"), return ge::GRAPH_FAILED);
+                OP_LOGE(context->GetNodeName(), "rope_sin must be [T,64]"), return ge::GRAPH_FAILED);
     OP_CHECK_IF(sin.GetDimNum() != 2 || sin.GetDim(0) != tokens || sin.GetDim(1) != ROPE_DIM,
-                OP_LOGE(context->GetNodeName(), "rope_sin must match rope_cos"), return ge::GRAPH_FAILED);
-    OP_CHECK_IF(indices.GetDimNum() != 2 || indices.GetDim(0) != tokens || indices.GetDim(1) != 2,
-                OP_LOGE(context->GetNodeName(), "indices must be [T,2]"), return ge::GRAPH_FAILED);
+                OP_LOGE(context->GetNodeName(), "rope_cos must match rope_sin"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(cache_index.GetDimNum() != 2 || cache_index.GetDim(0) != tokens || cache_index.GetDim(1) != 2,
+                OP_LOGE(context->GetNodeName(), "cache_index must be [T,2]"), return ge::GRAPH_FAILED);
     const bool cacheValid = (cache.GetDimNum() == 3 && cache.GetDim(2) == HEAD_DIM) ||
                             (cache.GetDimNum() == 4 && cache.GetDim(2) == 1 && cache.GetDim(3) == HEAD_DIM);
-    OP_CHECK_IF(!cacheValid, OP_LOGE(context->GetNodeName(), "k_cache must be [NB,NS,128] or [NB,NS,1,128]"),
+    OP_CHECK_IF(!cacheValid, OP_LOGE(context->GetNodeName(), "kv_cache must be [P,B,128] or [P,B,1,128]"),
                 return ge::GRAPH_FAILED);
     nb = cache.GetDim(0);
     ns = cache.GetDim(1);
@@ -75,7 +75,7 @@ ge::graphStatus CheckShapes(gert::TilingContext* context, int64_t& tokens, int64
         (scale.GetDimNum() == 3 && scale.GetDim(0) == nb && scale.GetDim(1) == ns && scale.GetDim(2) == 1) ||
         (scale.GetDimNum() == 4 && scale.GetDim(0) == nb && scale.GetDim(1) == ns && scale.GetDim(2) == 1 &&
          scale.GetDim(3) == 1);
-    OP_CHECK_IF(!scaleValid, OP_LOGE(context->GetNodeName(), "k_scale_cache must be [NB,NS,1] or [NB,NS,1,1]"),
+    OP_CHECK_IF(!scaleValid, OP_LOGE(context->GetNodeName(), "kv_scale_cache must be [P,B,1] or [P,B,1,1]"),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(tokens <= 0 || nb < 0 || ns < 0 || tokens > std::numeric_limits<int32_t>::max() ||
                     nb > std::numeric_limits<int32_t>::max() || ns > std::numeric_limits<int32_t>::max(),
@@ -94,12 +94,12 @@ ge::graphStatus CheckShapes(gert::TilingContext* context, int64_t& tokens, int64
     OP_CHECK_IF(keyStrides->GetDimNum() != cache.GetDimNum() ||
                     keyStrides->GetStride(cache.GetDimNum() - 1) != 1 ||
                     keyStrides->GetStride(0) < 0 || keyStrides->GetStride(1) < 0,
-                OP_LOGE(context->GetNodeName(), "k_cache requires matching nonnegative strides and contiguous last axis"),
+                OP_LOGE(context->GetNodeName(), "kv_cache requires matching nonnegative strides and contiguous last axis"),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(scaleStrides->GetDimNum() != scale.GetDimNum() ||
                     scaleStrides->GetStride(scale.GetDimNum() - 1) != 1 ||
                     scaleStrides->GetStride(0) < 0 || scaleStrides->GetStride(1) < 0,
-                OP_LOGE(context->GetNodeName(), "k_scale_cache requires matching nonnegative strides and contiguous last axis"),
+                OP_LOGE(context->GetNodeName(), "kv_scale_cache requires matching nonnegative strides and contiguous last axis"),
                 return ge::GRAPH_FAILED);
     keyBlockStride = static_cast<uint64_t>(keyStrides->GetStride(0));
     keySlotStride = static_cast<uint64_t>(keyStrides->GetStride(1));
@@ -111,7 +111,7 @@ ge::graphStatus CheckShapes(gert::TilingContext* context, int64_t& tokens, int64
                 return ge::GRAPH_FAILED);
     const auto normType = context->GetInputDesc(2)->GetDataType();
     OP_CHECK_IF(normType != ge::DT_BF16 && normType != ge::DT_FLOAT,
-                OP_LOGE(context->GetNodeName(), "norm_weight must be BF16 or FP32"), return ge::GRAPH_FAILED);
+                OP_LOGE(context->GetNodeName(), "norm_weight_k must be BF16 or FP32"), return ge::GRAPH_FAILED);
     const ge::DataType expected[] = {ge::DT_BF16,  ge::DT_BF16,  normType,    ge::DT_FLOAT,
                                      ge::DT_FLOAT, ge::DT_INT32, ge::DT_INT8, ge::DT_FLOAT16};
     for (size_t i = 0; i < 8; ++i) {

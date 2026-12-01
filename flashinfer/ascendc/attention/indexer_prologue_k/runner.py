@@ -38,11 +38,11 @@ def admission(recipe, signature):
 class IndexerPrologueKRunner:
     native: object
 
-    def __call__(self, latent, wk, norm_weight, rope_cos, rope_sin, indices,
-                 k_cache, k_scale_cache, k_cache_out, k_scale_cache_out, *, norm_eps):
+    def __call__(self, latent, w_k, norm_weight_k, rope_sin, rope_cos, cache_index,
+                 kv_cache, kv_scale_cache, kv_cache_out, kv_scale_cache_out, *, norm_eps):
         return self.native(
-            latent, wk, norm_weight, rope_cos, rope_sin, indices,
-            k_cache, k_scale_cache, k_cache_out, k_scale_cache_out,
+            latent, w_k, norm_weight_k, rope_sin, rope_cos, cache_index,
+            kv_cache, kv_scale_cache, kv_cache_out, kv_scale_cache_out,
             norm_eps=norm_eps,
         )
 
