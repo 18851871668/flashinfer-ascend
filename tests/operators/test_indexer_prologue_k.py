@@ -72,14 +72,22 @@ def test_direct_torch_rejects_invalid_slots(npu_runtime, indices):
             cpu["k_cache"].npu(), cpu["k_scale_cache"].npu(), 1e-6)
 
 
-def test_direct_torch_rejects_graph_capture_before_reading_slots(npu_runtime, monkeypatch):
+def test_direct_torch_graph_capture_replay(npu_runtime):
     torch, torch_npu = npu_runtime
     from flashinfer.aclnn._ops import ensure_registered
     ensure_registered()
-    cpu, _ = cases.make_inputs(torch, tokens=1)
-    monkeypatch.setattr(torch_npu.npu, "is_current_stream_capturing", lambda: True)
-    with pytest.raises(RuntimeError, match="NOT_CAPTURABLE"):
-        torch.ops.flashinfer.indexer_prologue_k(
-            cpu["latent"].npu(), cpu["wk"].npu(), cpu["norm_weight"].npu(),
-            cpu["rope_cos"].npu(), cpu["rope_sin"].npu(), cpu["indices"].npu(),
-            cpu["k_cache"].npu(), cpu["k_scale_cache"].npu(), 1e-6)
+    cpu, _ = cases.make_inputs(torch, tokens=4)
+    args = [cpu[name].npu() for name in (
+        "latent", "wk", "norm_weight", "rope_cos", "rope_sin", "indices",
+        "k_cache", "k_scale_cache")]
+    torch.ops.flashinfer.indexer_prologue_k(*args, 1e-6)
+    torch.npu.synchronize(0)
+    eager = tuple(args[index].cpu().clone() for index in (6, 7))
+    graph = torch.npu.NPUGraph()
+    with torch.npu.graph(graph, auto_dispatch_capture=False):
+        torch.ops.flashinfer.indexer_prologue_k(*args, 1e-6)
+    torch.npu.synchronize(0)
+    graph.replay()
+    torch.npu.synchronize(0)
+    for actual, reference in zip((args[6].cpu(), args[7].cpu()), eager):
+        assert torch.equal(actual, reference)

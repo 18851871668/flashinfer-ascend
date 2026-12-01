@@ -74,7 +74,9 @@ def test_native_abi_and_graph_capability_are_exact():
     assert prequantized.tensor_parameters[2].physical_layouts == ("NZ",)
     assert prequantized.tensor_parameters[3].physical_layouts == ("NZ",)
     for implementation in (DENSE, PREQUANTIZED):
-        assert implementation.bind().graph_capability is GraphCapability.NOT_CAPTURABLE
+        bound = implementation.bind()
+        assert bound.graph_capability is GraphCapability.CAPTURE_SAFE
+        assert bound.graph_replay is not None
 
 
 @pytest.mark.parametrize("change", [

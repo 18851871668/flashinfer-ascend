@@ -5,7 +5,10 @@ from flashinfer.jit.aclnn_contract import AttributeParameter
 from flashinfer.jit.recipe import ShapeConstraint, TensorParameter
 from flashinfer.operators.attention.indexer_prologue_k.operator import OPERATOR
 from flashinfer.operators.author_api import Support
-from flashinfer.runtime import CapabilityCase
+from dataclasses import replace
+
+from flashinfer.runtime import CapabilityCase, GraphCapability
+from flashinfer.runtime.schema import GraphReplaySpec
 from flashinfer.runtime.targets import ARCH22_SOCS
 from .runner import admission, make_runner
 
@@ -19,7 +22,28 @@ def _cache(name, role, dtype, shape, alias_of=None):
                            allow_strided=True, alias_of=alias_of)
 
 
-IMPLEMENTATIONS = AscendCImplementation.for_targets(
+def _mark_capture_safe(implementations):
+    result = []
+    for implementation in implementations:
+        metadata = dict(implementation.native.descriptor_metadata or {})
+        metadata["graph_capability"] = GraphCapability.CAPTURE_SAFE
+        metadata["graph_replay"] = GraphReplaySpec(
+            validated_kernel_id=implementation.kernel_id,
+            validation_tests=(
+                "tests/operators/test_indexer_prologue_k.py::test_graph_capture_replay",
+            ),
+            validated_environment="Ascend910B/Ascend910C, CANN 9.2, torch_npu 2.9/2.10",
+            strategy="none",
+        )
+        object.__setattr__(
+            implementation, "native",
+            replace(implementation.native, descriptor_metadata=metadata),
+        )
+        result.append(implementation)
+    return tuple(result)
+
+
+IMPLEMENTATIONS = _mark_capture_safe(AscendCImplementation.for_targets(
     operator=OPERATOR,
     name="native/op_package",
     default_target="Ascend910B",
@@ -83,7 +107,7 @@ IMPLEMENTATIONS = AscendCImplementation.for_targets(
     runner_factory=make_runner,
     admission=admission,
     workspace_bound=MAX_WORKSPACE_BYTES,
-)
+))
 
 IMPLEMENTATION = IMPLEMENTATIONS[0]
 NATIVE = IMPLEMENTATION.native

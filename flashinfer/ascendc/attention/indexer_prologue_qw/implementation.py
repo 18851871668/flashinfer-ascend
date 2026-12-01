@@ -5,7 +5,10 @@ from flashinfer.jit.aclnn_contract import AttributeParameter
 from flashinfer.jit.recipe import ShapeConstraint, TensorParameter
 from flashinfer.operators.attention.indexer_prologue_qw.operator import OPERATOR
 from flashinfer.operators.author_api import Support
-from flashinfer.runtime import CapabilityCase
+from dataclasses import replace
+
+from flashinfer.runtime import CapabilityCase, GraphCapability
+from flashinfer.runtime.schema import GraphReplaySpec
 from flashinfer.runtime.targets import ARCH22_SOCS
 from .runner import (
     dense_admission, make_dense_runner, prequantized_admission, make_prequantized_runner,
@@ -22,7 +25,28 @@ def _tensor(name, role, dtype, shape, alternate=()):
                            shape_alternatives=alternate)
 
 
-DENSE_IMPLEMENTATIONS = AscendCImplementation.for_targets(
+def _mark_capture_safe(implementations):
+    result = []
+    for implementation in implementations:
+        metadata = dict(implementation.native.descriptor_metadata or {})
+        metadata["graph_capability"] = GraphCapability.CAPTURE_SAFE
+        metadata["graph_replay"] = GraphReplaySpec(
+            validated_kernel_id=implementation.kernel_id,
+            validation_tests=(
+                "tests/operators/test_indexer_prologue_qw.py::test_graph_capture_replay",
+            ),
+            validated_environment="Ascend910B/Ascend910C, CANN 9.2, torch_npu 2.9/2.10",
+            strategy="none",
+        )
+        object.__setattr__(
+            implementation, "native",
+            replace(implementation.native, descriptor_metadata=metadata),
+        )
+        result.append(implementation)
+    return tuple(result)
+
+
+DENSE_IMPLEMENTATIONS = _mark_capture_safe(AscendCImplementation.for_targets(
     operator=OPERATOR,
     name="native/op_package",
     default_target="Ascend910B",
@@ -78,7 +102,7 @@ DENSE_IMPLEMENTATIONS = AscendCImplementation.for_targets(
     runner_factory=make_dense_runner,
     admission=dense_admission,
     workspace_bound=MAX_WORKSPACE_BYTES,
-)
+))
 
 # --- prequantized QW declaration -------------------------------------------
 
@@ -87,7 +111,7 @@ def _preq_tensor(name, role, dtype, shape, layouts=("ND",)):
                            physical_layouts=layouts)
 
 
-PREQUANTIZED_IMPLEMENTATIONS = AscendCImplementation.for_targets(
+PREQUANTIZED_IMPLEMENTATIONS = _mark_capture_safe(AscendCImplementation.for_targets(
     operator=OPERATOR,
     name="prequantized/native/op_package",
     default_target="Ascend910B",
@@ -146,7 +170,7 @@ PREQUANTIZED_IMPLEMENTATIONS = AscendCImplementation.for_targets(
     runner_factory=make_prequantized_runner,
     admission=prequantized_admission,
     workspace_bound=MAX_WORKSPACE_BYTES,
-)
+))
 
 PREQUANTIZED_IMPLEMENTATION = PREQUANTIZED_IMPLEMENTATIONS[0]
 

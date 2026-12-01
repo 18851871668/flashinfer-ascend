@@ -107,7 +107,7 @@ flashinfer.indexer_prologue_k(
 
 `latent/wk` 为 BF16 `[T,512]`/`[128,512]`，`norm_weight` 为 BF16 或 FP32 `[128]`，RoPE 表为 FP32 `[T,1,1,64]`。INT32 `indices[T,2]` 保存 `[block_id,block_offset]`，仅精确 `[-1,-1]` 表示 padding。`k_cache`/`k_scale_cache` 分别为 INT8 `[NB,NS,1,128]` 和 FP16 `[NB,NS,1,1]`，允许独立的非连续 block/slot stride，最后一维必须连续。该入口原地更新 cache、返回 `None`，不提供 `out=`；`T=0` 只做静态检查，不加载 AOT 或启动 kernel。重复有效 slot 不属于已声明的输入域。
 
-两个入口的 descriptor 均为 `NOT_CAPTURABLE`，不把 eager 可执行或交叉编译成功解释为 graph capture/replay 支持。
+两个入口的 descriptor 为 `CAPTURE_SAFE`。K 在 capture 时跳过 host slot 值校验，只做静态 shape/dtype/stride 校验；`[-1,-1]` 由 kernel 处理，非法 slot 仍是调用方契约之外。QW 的 dense/prequantized 共用 capture-safe 声明，输出分配在 graph pool 内完成。
 
 ## 支持与缺口
 

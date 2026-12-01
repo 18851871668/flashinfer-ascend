@@ -30,10 +30,10 @@ indexer_prologue_k(
 ## 形状与约束
 
 - `T = latent.shape[0]`；`T = 0` 只做静态校验并直接返回，不读取 slot、不加载 AOT 包。
-- `k_cache` 与 `k_scale_cache` 必须共享 `[NB, NS]`；`k_cache` 最后一维 128，`k_scale_cache` 最后一维 1。
+- `k_cache` 与 `k_scale_cache` 必须使用相同的逻辑分页几何 `[NB, NS]`：同一个 `(block, slot)` 同时定位两份 cache；不要求共享 storage/alias，二者 stride 可独立。`k_cache` 最后一维 128，`k_scale_cache` 最后一维 1。
 - 两个 cache 的第 0/1 维 stride 可以独立非连续；最后一维必须连续。block/slot 布局必须保证不同 slot 的物理区间不重叠。
 - `indices` 中 `(-1, -1)` 表示跳过该 token；其余地址必须落在 `[NB, NS]` 内。重复有效 slot 不在支持输入域内。
-- 不支持 graph capture；host 侧会在读取 slot 前拒绝 capture 场景。
+- descriptor 为 `CAPTURE_SAFE`；capture 时跳过 host slot 值校验，只做静态 shape/dtype/stride 校验，`[-1,-1]` 由 kernel 处理。非法 slot 仍属于调用方契约之外；不支持在 capture 中做 host 值校验。
 
 ## 功能说明
 

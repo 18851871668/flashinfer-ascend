@@ -124,3 +124,22 @@ else:
         release, FLASHINFER_NPU_JIT_DISABLE="1", ASCEND_LAUNCH_BLOCKING="1"))
     assert "REJECTED" in result.stdout
     assert "INT8 FRACTAL_NZ storage shape does not match" in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("prequantized", [False, True])
+def test_graph_capture_replay(npu_runtime, prequantized):
+    torch, torch_npu = npu_runtime
+    from flashinfer.operators.attention.indexer_prologue_qw import cases
+
+    args, options, _ = cases.sample(
+        torch, torch_npu, tokens=4, prequantized=prequantized)
+    eager = tuple(tensor.cpu().clone() for tensor in flashinfer.indexer_prologue_qw(
+        *args, **options))
+    graph = torch.npu.NPUGraph()
+    with torch.npu.graph(graph, auto_dispatch_capture=False):
+        captured = flashinfer.indexer_prologue_qw(*args, **options)
+    torch.npu.synchronize(0)
+    graph.replay()
+    torch.npu.synchronize(0)
+    for actual, reference in zip(captured, eager):
+        assert torch.equal(actual.cpu(), reference)

@@ -179,9 +179,10 @@ def validate_indexer_prologue_k_call(
         return None
     import torch_npu
     if torch_npu.npu.is_current_stream_capturing():
-        raise RuntimeError(
-            "IndexerPrologueK graph_capability=NOT_CAPTURABLE; host slot validation "
-            "must be rejected before slot values are read")
+        # Capture cannot read slot values on the host. The kernel already
+        # treats (-1,-1) as padding; invalid addresses remain outside the
+        # supported input domain.
+        return tokens
     _validate_slots(indices, blocks, slots)
     return tokens
 
