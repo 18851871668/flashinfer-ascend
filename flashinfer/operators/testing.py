@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import sys
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from .catalog import cases_module, definition
@@ -37,18 +36,9 @@ def case_output_count(operator, cases, configuration):
 
 
 def vendor_directory(match, aliases):
-    vendor = match.directory / "packages" / "vendors" / match.recipe.package_vendor
-    if "." not in str(vendor):
-        return str(vendor)
-    # CANN 9.2 truncates binary paths at the first dot, including python3.11.
-    alias = aliases / match.spec.fingerprint / match.recipe.package_vendor
-    alias.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        alias.symlink_to(vendor, target_is_directory=True)
-    except FileExistsError:
-        if not alias.is_symlink() or alias.resolve() != vendor.resolve():
-            raise
-    return str(alias)
+    from ..jit._wheel_vendors import runtime_vendor_directory
+
+    return str(runtime_vendor_directory(match, aliases))
 
 
 def vendor_search_path(vendors, *, replace=()):
@@ -235,7 +225,9 @@ def run(name, mode="matrix", *, kernel_id=None):
             match = packages.find(spec, descriptor=descriptor, target_soc=spec.target_soc)
             # Other variants in a full release can expose the same CANN op type.
             runner.index = AotPackageIndex(roots=(match.directory,))
-            aliases = Path(guards.enter_context(TemporaryDirectory(prefix="flashinfer-vendors-")))
+            from ..jit._wheel_vendors import vendor_temporary_directory
+
+            aliases = Path(guards.enter_context(vendor_temporary_directory("flashinfer-vendors-")))
             paths = vendor_search_path([vendor_directory(match, aliases)], replace=local_vendor_names(name))
             guards.enter_context(patch.dict(os.environ, {"ASCEND_CUSTOM_OPP_PATH": paths}))
         elif "ASCEND_CUSTOM_OPP_PATH" in os.environ:

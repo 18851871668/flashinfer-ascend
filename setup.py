@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 import shutil
 import sys
+import time
 
 # PEP 517 build hooks do not put the source root on sys.path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -155,10 +156,16 @@ class BuildPy(build_py):
             from flashinfer.aot.declarations import freeze_production_kernels
 
             catlass = build_catlass_root()
+            started = time.monotonic()
             freeze_production_kernels(dependency_roots={"catlass": catlass} if catlass else None)
             shutil.copytree(data_root() / "kernels", resources / "kernels", dirs_exist_ok=True)
+            print(json.dumps(dict(stage="freeze", elapsed_seconds=round(time.monotonic() - started, 3))),
+                  flush=True)
 
+            started = time.monotonic()
             build_adapter(native_destination)
+            print(json.dumps(dict(stage="aclnn_adapter", elapsed_seconds=round(time.monotonic() - started, 3))),
+                  flush=True)
             native_log = native_destination / "build.log"
             if native_log.is_file():
                 shutil.move(native_log, Path(self.build_lib).parent / "aclnn-native-build.log")
