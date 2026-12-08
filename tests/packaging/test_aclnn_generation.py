@@ -147,6 +147,32 @@ def test_dynamic_slots_preserve_cann_members_and_declared_dtype_combinations(bin
         _binary_tensor_signatures(recipe, info)
 
 
+def test_value_dependent_arrays_match_device_input_slots(binding):
+    from dataclasses import replace
+    from flashinfer.jit.aclnn_contract import AttributeParameter
+    from flashinfer.jit.op_package import _binary_tensor_signatures
+    from flashinfer.jit.recipe import BuildRecipe
+    from flashinfer.runtime import SchemaError
+
+    original = BuildRecipe.from_dict(binding[0])
+    lengths = AttributeParameter("lengths", "int_array", None, optional=True,
+                                 value_dependent_input=True)
+    recipe = replace(original, attributes=(lengths,))
+    assert BuildRecipe.from_dict(recipe.to_dict()).attributes == (lengths,)
+    signature = recipe.native_dtype_signatures[0]
+    info = {"inputs": [], "outputs": []}
+    for parameter, dtype in zip(recipe.tensor_parameters, signature, strict=True):
+        info[parameter.role + "s"].append(dict(
+            name=parameter.name, dtype=dtype, format="ND",
+            paramType="optional" if parameter.optional else "required",
+        ))
+    info["inputs"].append(dict(name="lengths", dtype="int64", format="ND", paramType="optional"))
+    assert set(_binary_tensor_signatures(recipe, info)) == {signature}
+    info["inputs"][-1]["dtype"] = "int32"
+    with pytest.raises(SchemaError, match="value-dependent input slots"):
+        _binary_tensor_signatures(recipe, info)
+
+
 @pytest.mark.parametrize("kind,value,invalid", [
     ("int8", -128, -129), ("uint16", 65535, 65536), ("uint64", (1 << 64) - 1, -1),
     ("float32", 0.25, 1e39), ("bool_array", [False, True], [0, 1]),
