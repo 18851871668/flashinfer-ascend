@@ -49,6 +49,7 @@ def _prefetch_k(
     l1_k,
     mutex,
     BYPASS_KEY_L2: tla.Constexpr[bool],
+    KEY_STRIDE: tla.Constexpr[int],
 ):
     page = pair * 2
     phys0 = table[batch, page]
@@ -59,17 +60,15 @@ def _prefetch_k(
     valid1 = phys1 >= 0 and phys1 < physical_pages
     if valid0 or valid1:
         src0 = phys0 if valid0 else phys1
-        token0 = src0.to(tla.Int64) * tla.Int64(PAGE)
         src1 = phys1 if valid1 else phys0
-        token1 = src1.to(tla.Int64) * tla.Int64(PAGE)
         mutex.lock(pipe=tla.pipes.MTE2)
         for half in (0, 1):
             dst = tla.get_tile(
                 l1_k, tla.make_coord(0, half * PAGE), tla.make_shape(DIM, PAGE)
             )
-            token = token0 if half == 0 else token1
+            phys = src0 if half == 0 else src1
             src = tla.make_tensor(
-                k.ptr + token * tla.Int64(DIM),
+                k.ptr + phys.to(tla.Int64) * tla.Int64(KEY_STRIDE),
                 tla.make_layout(
                     tla.make_shape(DIM, PAGE),
                     tla.make_stride(1, DIM),
@@ -108,6 +107,8 @@ def qli_dcp_score(
     RANK_OFFSET: tla.Constexpr[int],
     INTERLEAVE: tla.Constexpr[int],
     FIXPIPE_BF16: tla.Constexpr[bool],
+    KEY_STRIDE: tla.Constexpr[int],
+    SCALE_STRIDE: tla.Constexpr[int],
 ) -> None:
     """Score the visible prefix of the last query for each request.
 
@@ -359,6 +360,7 @@ def qli_dcp_score(
                                                 l1_k[bank],
                                                 m_l1k[bank],
                                                 BYPASS_KEY_L2,
+                                                KEY_STRIDE,
                                             )
 
                             for pair in tla.range(pair_begin, pair_end):
@@ -377,6 +379,7 @@ def qli_dcp_score(
                                                     l1_k[bank],
                                                     m_l1k[bank],
                                                     BYPASS_KEY_L2,
+                                                    KEY_STRIDE,
                                                 )
                                 page0 = pair * 2
                                 page1 = page0 + 1
@@ -387,8 +390,6 @@ def qli_dcp_score(
                                 valid0 = phys0 >= 0 and phys0 < physical_pages
                                 valid1 = phys1 >= 0 and phys1 < physical_pages
                                 if valid0 or valid1:
-                                    token0 = phys0.to(tla.Int64) * tla.Int64(PAGE)
-                                    token1 = phys1.to(tla.Int64) * tla.Int64(PAGE)
                                     for slot in (0, 1):
                                         if pair % 2 == slot:
                                             with tla.cube():
@@ -511,11 +512,12 @@ def qli_dcp_score(
                                                             else valid1
                                                         )
                                                         if load_scale:
-                                                            tok = (
-                                                                token0
+                                                            phys = (
+                                                                phys0
                                                                 if sk_half == 0
-                                                                else token1
+                                                                else phys1
                                                             )
+                                                            offset = phys.to(tla.Int64) * tla.Int64(SCALE_STRIDE)
                                                             tla.copy(
                                                                 tla.make_tensor(
                                                                     sk_ub[slot]
@@ -523,7 +525,7 @@ def qli_dcp_score(
                                                                     page_layout,
                                                                 ),
                                                                 tla.make_tensor(
-                                                                    sk.ptr + tok,
+                                                                    sk.ptr + offset,
                                                                     page_layout,
                                                                 ),
                                                             )

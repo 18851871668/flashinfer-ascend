@@ -21,11 +21,27 @@ _ARTIFACT_CACHE = {}
 _COMPILE_LOCK = Lock()
 
 
-def _view(tensor, dtype=None):
+def _view(tensor, dtype=None, *, paged=False):
     storage = tensor if dtype is None else tensor.view(torch.int8)
-    view = tla.from_dlpack(storage, layout_tag=tla.arch.RowMajor, element_type=dtype)
+    # Paged kernels use the DLPack base pointer and address each page explicitly.
+    view = tla.from_dlpack(
+        storage, layout_tag=tla.arch.RowMajor, element_type=dtype,
+        origin_shape=tuple(storage.shape) if paged else None,
+    )
     view._torch_storage = storage
     return view
+
+
+def _validate_page_layout(name, tensor):
+    # Both PA128 layouts have a single KV head. Ignore its singleton stride.
+    if (
+        tensor.stride(1) != tensor.shape[-1]
+        or (tensor.shape[-1] > 1 and tensor.stride(-1) != 1)
+        or (tensor.shape[0] > 1 and tensor.stride(0) <= 0)
+    ):
+        raise ValueError(
+            f"{name} pages must be internally contiguous with a positive page stride"
+        )
 
 
 def _dimensions(q, k, weights, q_scale, k_scale, qend, klen, block_table, max_kv_len):
@@ -52,7 +68,11 @@ def _dimensions(q, k, weights, q_scale, k_scale, qend, klen, block_table, max_kv
     ):
         if tensor.shape != shape or tensor.dtype != dtype:
             raise ValueError(f"{name} must have shape {tuple(shape)} and dtype {dtype}")
-        if tensor.device != q.device or not tensor.is_contiguous():
+        if tensor.device != q.device:
+            raise ValueError(f"{name} must be on {q.device}")
+        if name in ("key", "k_scale"):
+            _validate_page_layout(name, tensor)
+        elif not tensor.is_contiguous():
             raise ValueError(f"{name} must be contiguous on {q.device}")
 
     capacity = int(block_table.shape[1]) * PAGE
@@ -126,6 +146,8 @@ class _PreparedLtp:
         self.device = q.device
         self.inputs = inputs
         self.rows = t
+        key_stride = k.stride(0)
+        scale_stride = k_scale.stride(0)
         if topk_mode not in ("auto", "split_merge", "stream"):
             raise ValueError("topk_mode must be 'auto', 'split_merge' or 'stream'")
         self.stream_plan = _stream_plan(b, t, capacity) if topk_mode != "split_merge" else None
@@ -140,8 +162,8 @@ class _PreparedLtp:
             qend_view, klen_view, keys_view = map(_view, (qend, klen, self.keys))
             self.score_args = (
                 _view(q.view(t * HEADS, DIM), tla.Float8E4M3FN),
-                _view(k.view(k.shape[0], PAGE * DIM), tla.Float8E4M3FN),
-                _view(weights), _view(q_scale), _view(k_scale.view(k.shape[0], PAGE)),
+                _view(k.view(k.shape[0], PAGE * DIM), tla.Float8E4M3FN, paged=True),
+                _view(weights), _view(q_scale), _view(k_scale.view(k.shape[0], PAGE), paged=True),
                 qend_view, klen_view, _view(block_table), keys_view,
             )
             self.topk_args = keys_view, qend_view, klen_view, _view(self.output.view(t, TOPK))
@@ -164,7 +186,7 @@ class _PreparedLtp:
                 self.partial_args = tuple(map(_view, self.partial))
                 self.stream_args = ()
             cache_key = (q.device, b, t, int(k.shape[0]), int(block_table.shape[1]),
-                         capacity, self.topk_mode, self.stream_plan)
+                         capacity, self.topk_mode, self.stream_plan, key_stride, scale_stride)
             with _COMPILE_LOCK:
                 artifacts = _ARTIFACT_CACHE.get(cache_key)
                 if artifacts is None:
@@ -174,6 +196,7 @@ class _PreparedLtp:
                     if capacity > TOPK:
                         score_artifact = tla.compile(
                             score, *self.score_args, b, t, capacity, CUBE_WORKERS,
+                            key_stride, scale_stride,
                             options=options,
                         )
                     split_artifact = None
@@ -233,6 +256,8 @@ def prepare_quant_lightning_indexer_ltp(
     The returned callable reuses its workspace and output. Do not overlap calls
     on different streams or keep the output across another call without copying.
     Update metadata in place before launching; no sequence values are cached.
+    Key and key-scale pages may have independent leading strides. Each page
+    must be internally contiguous, and the strides stay fixed across replays.
     """
     inputs = (q, k, weights, q_scale, k_scale, actual_seq_lengths_query,
               actual_seq_lengths_key, block_table)
@@ -250,6 +275,7 @@ def quant_lightning_indexer_ltp(
     The query lengths are nondecreasing cumulative ends, ending at T. The
     per-batch key lengths are actual token counts; live page table entries must
     index the physical page pool. These are device-side input preconditions.
+    Key and key-scale pages may have independent leading strides.
     `max_kv_len` is an optional known upper bound for every actual K length. It
     limits workspace after rounding to 128 tokens; it does not mask or truncate K.
     """

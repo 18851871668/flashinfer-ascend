@@ -99,9 +99,9 @@ def _store_keys(dst, score, mask32, mask16):
 
 
 @tla.jit
-def _copy_k(dst, k, token, width: tla.Constexpr[int]):
+def _copy_k(dst, k, offset, width: tla.Constexpr[int]):
     gm_k = tla.make_tensor(
-        k.ptr + token * tla.Int64(DIM),
+        k.ptr + offset,
         tla.make_layout(
             tla.make_shape(DIM, width),
             tla.make_stride(1, DIM),
@@ -271,12 +271,15 @@ def qli_ltp_score(
     T: tla.Constexpr[int],
     CAP: tla.Constexpr[int],
     WORKERS: tla.Constexpr[int],
+    KEY_STRIDE: tla.Constexpr[int],
+    SCALE_STRIDE: tla.Constexpr[int],
 ) -> None:
     """Write sortable BF16 score keys for causal, right-aligned TND queries.
 
-    Bind contiguous q/k as E4M3FN [T*32,128]/[P,128*128], w/sq as
+    Bind q/k as E4M3FN [T*32,128]/[P,128*128], w/sq as
     [T,32], sk as [P,128] (one floating scale per token), qend/klen as
     int32 [B], table as int32 [B,max_pages], and keys as uint16 [T,CAP].
+    K and sk are contiguous within each page and have independent page strides.
     Launch with block_num=WORKERS, npu-arch 3510, explicit synchronization.
     CAP is positive, PA128-aligned and no larger than the table capacity.
     The consumer derives valid lengths; keys outside them are unspecified.
@@ -509,17 +512,16 @@ def qli_ltp_score(
                                 valid0 = phys0 >= 0 and phys0 < physical_pages
                                 valid1 = phys1 >= 0 and phys1 < physical_pages
                                 if valid0 or valid1:
-                                    token0 = phys0.to(tla.Int64) * tla.Int64(PAGE)
-                                    token1 = phys1.to(tla.Int64) * tla.Int64(PAGE)
                                     # Fill the unused half using the other, in-range page.
                                     # No output is generated for padding or invalid entries.
-                                    src0 = token0 if valid0 else token1
-                                    src1 = token1 if valid1 else token0
+                                    src0 = phys0 if valid0 else phys1
+                                    src1 = phys1 if valid1 else phys0
                                     for slot in (0, 1):
                                         if pair % 2 == slot:
                                             with tla.cube():
                                                 m_l1k[slot].lock(pipe=tla.pipes.MTE2)
                                                 for k_half in (0, 1):
+                                                    phys = src0 if k_half == 0 else src1
                                                     _copy_k(
                                                         tla.get_tile(
                                                             l1_k[slot],
@@ -529,7 +531,7 @@ def qli_ltp_score(
                                                             tla.make_shape(DIM, PAGE),
                                                         ),
                                                         k,
-                                                        src0 if k_half == 0 else src1,
+                                                        phys.to(tla.Int64) * tla.Int64(KEY_STRIDE),
                                                         PAGE,
                                                     )
                                                 m_l1k[slot].unlock(pipe=tla.pipes.MTE2)
@@ -612,11 +614,12 @@ def qli_ltp_score(
                                                             else valid1
                                                         )
                                                         if load_scale:
-                                                            tok = (
-                                                                token0
+                                                            phys = (
+                                                                phys0
                                                                 if sk_half == 0
-                                                                else token1
+                                                                else phys1
                                                             )
+                                                            offset = phys.to(tla.Int64) * tla.Int64(SCALE_STRIDE)
                                                             tla.copy(
                                                                 tla.make_tensor(
                                                                     sk_ub[slot]
@@ -624,7 +627,7 @@ def qli_ltp_score(
                                                                     page_layout,
                                                                 ),
                                                                 tla.make_tensor(
-                                                                    sk.ptr + tok,
+                                                                    sk.ptr + offset,
                                                                     page_layout,
                                                                 ),
                                                             )

@@ -6,7 +6,10 @@ from threading import Lock
 import catlass.tla as tla
 import torch
 
-from ..quant_lightning_indexer_ltp.quant_lightning_indexer_ltp import _view
+from ..quant_lightning_indexer_ltp.quant_lightning_indexer_ltp import (
+    _validate_page_layout,
+    _view,
+)
 from .kernel import DIM, HEADS, PAGE, qli_dcp_score
 from .topk import TOPK, qli_dcp_topk
 
@@ -22,6 +25,8 @@ class _PreparedDcp:
         self.device = q.device
         self.rows = rows
         self.inputs = inputs
+        key_stride = k.stride(0)
+        scale_stride = sk.stride(0)
         with torch.npu.device(self.device):
             self.keys = torch.empty(
                 (rows, capacity), dtype=torch.uint16, device=self.device
@@ -35,10 +40,10 @@ class _PreparedDcp:
             )
             self.score_args = (
                 _view(q.view(-1, DIM), tla.Float8E4M3FN),
-                _view(k.view(-1, PAGE * DIM), tla.Float8E4M3FN),
+                _view(k.view(-1, PAGE * DIM), tla.Float8E4M3FN, paged=True),
                 _view(weights),
                 _view(sq),
-                _view(sk.view(-1, PAGE)),
+                _view(sk.view(-1, PAGE), paged=True),
                 ends,
                 local,
                 global_end,
@@ -63,6 +68,8 @@ class _PreparedDcp:
                 capacity,
                 geometry,
                 fixpipe_bf16,
+                key_stride,
+                scale_stride,
             )
             with _COMPILE_LOCK:
                 artifacts = _ARTIFACTS.get(cache_key)
@@ -78,6 +85,8 @@ class _PreparedDcp:
                             _WORKERS,
                             *geometry,
                             fixpipe_bf16,
+                            key_stride,
+                            scale_stride,
                             options=options,
                         ),
                         tla.compile(
@@ -127,9 +136,11 @@ def prepare_quant_lightning_indexer_dcp(
 ):
     """Compile and bind reusable output and workspace for one stream.
 
-    All tensors are contiguous on one NPU. Prefix sums start at zero, end at T,
-    and can repeat for empty requests. Device metadata must contain nonnegative
-    lengths and in-range physical pages for all live entries. max_kv_len, when
+    All tensors are on one NPU. Key and key-scale pages may have independent
+    leading strides that stay fixed across replays. Each page is internally
+    contiguous, and all other tensors are contiguous. Prefix sums start at zero,
+    end at T, and can repeat for empty requests. Device metadata must contain
+    nonnegative lengths and in-range physical pages for all live entries. max_kv_len, when
     provided, must bound every local length. Update metadata in place between
     calls. Copy outputs before calling again when their contents must survive.
 
@@ -177,7 +188,11 @@ def prepare_quant_lightning_indexer_dcp(
     for name, tensor, shape, dtype in specs:
         if tensor.shape != shape or tensor.dtype != dtype:
             raise ValueError(f"{name} must have shape {tuple(shape)} and dtype {dtype}")
-        if tensor.device != query.device or not tensor.is_contiguous():
+        if tensor.device != query.device:
+            raise ValueError(f"{name} must be on {query.device}")
+        if name in ("key", "key_dequant_scale"):
+            _validate_page_layout(name, tensor)
+        elif not tensor.is_contiguous():
             raise ValueError(f"{name} must be contiguous on {query.device}")
 
     capacity = block_table.shape[1] * PAGE
@@ -216,7 +231,10 @@ def quant_lightning_indexer_dcp(
     fixpipe_bf16=False,
     stream=None,
 ):
-    """Return unsorted local INT32 indices and BF16 scores, both [T,1,2048]."""
+    """Return unsorted local INT32 indices and BF16 scores, both [T,1,2048].
+
+    Key and key-scale pages may have independent leading strides.
+    """
     prepared = prepare_quant_lightning_indexer_dcp(
         query,
         key,
