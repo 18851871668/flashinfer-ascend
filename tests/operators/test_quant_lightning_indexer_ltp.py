@@ -514,3 +514,60 @@ def test_npu_multiple_query_groups(a5_device):
 
     cpu = build_inputs(Workload((48,), (2179,), seed=49))
     assert_topk(quant_lightning_indexer_ltp(*cpu.to(device)), reference_scores(cpu))
+
+
+@pytest.mark.real_compile
+@pytest.mark.requires_soc("Ascend950")
+@pytest.mark.parametrize("scored_rows,pages", [(8, 17), (19, 129)])
+def test_npu_mxfp8_cube_block_scales(scored_rows, pages, a5_device):
+    device = a5_device
+    from flashinfer.attention.quant_lightning_indexer_ltp import (
+        prepare_quant_lightning_indexer_ltp_mxfp8, quant_lightning_indexer_ltp_mxfp8,
+    )
+
+    # Select one of four dot-product blocks at each key, with independent
+    # powers of two on Q and K. Use a fragmented page order and both score signs.
+    # The longer request refills all four K scale stages and has a short Q tail.
+    rows = scored_rows + 2
+    tokens = torch.arange(pages * PAGE)
+    block = tokens % 4
+    key_exponent = (tokens // 4) % 4
+    query_exponent = (torch.arange(rows)[:, None] + torch.arange(4)) % 4
+    q = torch.ones((rows, 1, HEADS, DIM)).to(torch.float8_e4m3fn)
+    q_scale = (127 + query_exponent).to(torch.uint8)
+    q_scale = q_scale[:, None, None, :].expand(rows, 1, HEADS, 4).contiguous().view(torch.int16)
+    k = torch.zeros((pages * PAGE, DIM))
+    k.view(-1, 4, 32)[tokens, block] = 1
+    k_scale = torch.full((pages * PAGE, 4), 127, dtype=torch.uint8)
+    k_scale[tokens, block] = (127 + key_exponent).to(torch.uint8)
+    payload = k.to(torch.float8_e4m3fn).view(torch.uint8).reshape(pages, -1)
+    cache = torch.cat((payload, k_scale.reshape(pages, -1)), dim=1).view(pages, PAGE, 1, 132)
+    weights = torch.zeros((rows, HEADS), dtype=torch.bfloat16)
+    weights[:, 0] = torch.where(torch.arange(rows) % 2 == 0, 1, -1)
+    lens = torch.tensor([*range(pages * PAGE - scored_rows + 1, pages * PAGE + 1), 0, 130], dtype=torch.int32)
+    indices = torch.tensor([0] * scored_rows + [1, 2], dtype=torch.int32)
+    mapping = torch.randperm(pages, generator=torch.Generator().manual_seed(91), dtype=torch.int32)
+    table = mapping.expand(rows, pages).contiguous()
+    physical = mapping[tokens // PAGE] * PAGE + tokens % PAGE
+    score = 32 * torch.exp2(query_exponent[:, block[physical]] + key_exponent[physical])
+    score = (score * weights[:, :1]).to(torch.bfloat16)
+    golden = [line[:length] for line, length in zip(score, lens)]
+    args = (
+        (q.to(device), q_scale.to(device)), cache.to(device), weights.to(device),
+        lens[:, None].to(device), table.to(device), indices.to(device),
+    )
+    for reuse in (False, True):
+        plan = prepare_quant_lightning_indexer_ltp_mxfp8(
+            *args, max_context_len=pages * PAGE, reuse_k_8q=reuse,
+        )
+        assert_topk(plan(), golden)
+        keys = plan.keys.view(torch.int16).cpu().int() & 0xFFFF
+        decoded = (keys ^ torch.where(keys >= 0x8000, 0x8000, 0xFFFF)).to(torch.int16)
+        decoded = decoded.view(torch.bfloat16)
+        for row in range(scored_rows):
+            assert torch.equal(decoded[row, :lens[row]], golden[row])
+    short = (*args[:3], lens.clamp(max=128)[:, None].to(device), *args[4:])
+    output = quant_lightning_indexer_ltp_mxfp8(*short, max_context_len=128).cpu()
+    assert torch.equal(output[0, 0, :128], torch.arange(128))
+    assert (output[0, 0, 128:] == -1).all()
+    assert (output[scored_rows] == -1).all()

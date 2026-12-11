@@ -141,7 +141,7 @@ def _stream_plan(b, rows, capacity):
 
 
 class _PreparedLtp:
-    def __init__(self, inputs, b, t, capacity, topk_mode="auto"):
+    def __init__(self, inputs, b, t, capacity, topk_mode="auto", *, reuse_k_8q=False, mx_page_stride=None):
         q, k, weights, q_scale, k_scale, qend, klen, block_table = inputs
         self.device = q.device
         self.inputs = inputs
@@ -160,12 +160,22 @@ class _PreparedLtp:
             self.keys = torch.empty((t, capacity), device=q.device, dtype=torch.uint16)
             self.output = torch.empty((t, 1, TOPK), device=q.device, dtype=torch.int32)
             qend_view, klen_view, keys_view = map(_view, (qend, klen, self.keys))
-            self.score_args = (
-                _view(q.view(t * HEADS, DIM), tla.Float8E4M3FN),
-                _view(k.view(k.shape[0], PAGE * DIM), tla.Float8E4M3FN, paged=True),
-                _view(weights), _view(q_scale), _view(k_scale.view(k.shape[0], PAGE), paged=True),
-                qend_view, klen_view, _view(block_table), keys_view,
-            )
+            if mx_page_stride is None:
+                self.score_args = (
+                    _view(q.view(t * HEADS, DIM), tla.Float8E4M3FN),
+                    _view(k.view(k.shape[0], PAGE * DIM), tla.Float8E4M3FN, paged=True),
+                    _view(weights), _view(q_scale), _view(k_scale.view(k.shape[0], PAGE), paged=True),
+                    qend_view, klen_view, _view(block_table), keys_view,
+                )
+            else:
+                self.score_args = (
+                    _view(q.view(t * HEADS, DIM), tla.Float8E4M3FN),
+                    _view(k, tla.Float8E4M3FN),
+                    _view(weights),
+                    _view(q_scale, tla.Float8E8M0),
+                    _view(k_scale, tla.Float8E8M0),
+                    qend_view, klen_view, _view(block_table), keys_view,
+                )
             self.topk_args = keys_view, qend_view, klen_view, _view(self.output.view(t, TOPK))
             self.partial = ()
             if self.topk_mode == "stream":
@@ -186,7 +196,7 @@ class _PreparedLtp:
                 self.partial_args = tuple(map(_view, self.partial))
                 self.stream_args = ()
             cache_key = (q.device, b, t, int(k.shape[0]), int(block_table.shape[1]),
-                         capacity, self.topk_mode, self.stream_plan, key_stride, scale_stride)
+                         capacity, self.topk_mode, self.stream_plan, key_stride, scale_stride, mx_page_stride, reuse_k_8q)
             with _COMPILE_LOCK:
                 artifacts = _ARTIFACT_CACHE.get(cache_key)
                 if artifacts is None:
@@ -194,9 +204,14 @@ class _PreparedLtp:
                     options = "--npu-arch 3510"
                     score_artifact = None
                     if capacity > TOPK:
+                        score_config = (key_stride, scale_stride)
+                        if mx_page_stride is not None:
+                            from .kernel_mxfp8 import qli_ltp_score_mxfp8 as score
+
+                            score_config = (reuse_k_8q, mx_page_stride)
                         score_artifact = tla.compile(
                             score, *self.score_args, b, t, capacity, CUBE_WORKERS,
-                            key_stride, scale_stride,
+                            *score_config,
                             options=options,
                         )
                     split_artifact = None

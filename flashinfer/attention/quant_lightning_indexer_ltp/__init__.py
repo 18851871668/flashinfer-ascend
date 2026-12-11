@@ -8,4 +8,11 @@ from .quant_lightning_indexer_ltp import (
     quant_lightning_indexer_ltp,
 )
 
-__all__ = ["prepare_quant_lightning_indexer_ltp", "quant_lightning_indexer_ltp"]
+from .mxfp8 import (
+    prepare_quant_lightning_indexer_ltp_mxfp8,
+    quant_lightning_indexer_ltp_mxfp8,
+)
+
+__all__ = [
+    "prepare_quant_lightning_indexer_ltp_mxfp8",
+    "quant_lightning_indexer_ltp_mxfp8","prepare_quant_lightning_indexer_ltp", "quant_lightning_indexer_ltp"]

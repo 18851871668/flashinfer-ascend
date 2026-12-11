@@ -105,3 +105,63 @@ def test_dcp_candidates(
                     atol=0,
                     rtol=0,
                 )
+
+
+@pytest.mark.real_compile
+@pytest.mark.requires_soc("Ascend950")
+@pytest.mark.parametrize("reuse_k_8q", [False, True])
+def test_dcp_mxfp8_local_prefix(reuse_k_8q, a5_device):
+    from flashinfer.attention.quant_lightning_indexer_dcp import prepare_quant_lightning_indexer_dcp_mxfp8
+
+    device = a5_device
+    rows, pages = 12, 129
+    q = torch.ones((rows, 1, 32, 128)).to(torch.float8_e4m3fn)
+    qe = (torch.arange(rows)[:, None] + torch.arange(4)) % 4
+    qs = (127 + qe).byte()[:, None, None].expand(rows, 1, 32, 4)
+    qs = qs.contiguous().view(torch.int16)
+    token = torch.arange(pages * 128)
+    block = token % 4
+    ke = (token // 4) % 4
+    raw = torch.zeros((pages * 128, 4, 32))
+    raw[token, block] = 1
+    scales = torch.full((pages * 128, 4), 127, dtype=torch.uint8)
+    scales[token, block] = (127 + ke).byte()
+    cache = torch.cat((
+        raw.to(torch.float8_e4m3fn).view(torch.uint8).reshape(pages, -1),
+        scales.reshape(pages, -1),
+    ), dim=1).reshape(pages, 128, 1, 132)
+    weights = torch.zeros((rows, 32), dtype=torch.bfloat16)
+    weights[:, 0] = torch.where(torch.arange(rows) % 2 == 0, 1, -1)
+    ends = [0, 9, 9, 11, 12]
+    lengths = [16401, 0, 129, 0]
+    upper = [49206, 0, 390, 0]
+    table = torch.randperm(pages, generator=torch.Generator().manual_seed(23))
+    table = table.expand(4, pages).int().contiguous()
+    cu_q, local, global_ends = [
+        torch.tensor(x, dtype=torch.int32, device=device) for x in (ends, lengths, upper)
+    ]
+    plan = prepare_quant_lightning_indexer_dcp_mxfp8(
+        (q.to(device), qs.to(device)), cache.to(device), weights.to(device),
+        cu_q, local, table.to(device), global_ends, cp_world=3, cp_rank=1,
+        cp_kv_cache_interleave_size=5, reuse_k_8q=reuse_k_8q,
+    )
+    for cutoff in (upper, [x // 2 for x in upper]):
+        global_ends.copy_(torch.tensor(cutoff, dtype=torch.int32))
+        indices, scores = (x.cpu()[:, 0] for x in plan())
+        for batch, length in enumerate(lengths):
+            logical = torch.arange(length)
+            global_index = ((logical // 5) * 3 + 1) * 5 + logical % 5
+            physical = table[batch, logical // 128] * 128 + logical % 128
+            for row in range(ends[batch], ends[batch + 1]):
+                visible = int((global_index < cutoff[batch] - (ends[batch + 1] - 1 - row)).sum())
+                count = min(visible, 2048)
+                expected = (32 * torch.exp2(qe[row, block[physical]] + ke[physical])
+                            * weights[row, 0]).bfloat16()
+                picked = indices[row, :count].long()
+                assert picked.unique().numel() == count
+                assert ((0 <= picked) & (picked < visible)).all()
+                assert (indices[row, count:] == -1).all()
+                assert scores[row, count:].isneginf().all()
+                assert torch.equal(scores[row, :count], expected[picked])
+                assert torch.equal(scores[row, :count].sort(descending=True).values,
+                                   expected[:visible].topk(count).values)
